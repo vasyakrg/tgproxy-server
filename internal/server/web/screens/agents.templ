@@ -388,6 +388,13 @@ templ RemovedPanel(v RemovedVM) {
 		if v.DrainUnchecked {
 			<div class="alert alert-warn" role="status">Агент был недоступен: завершение запросов не проверялось.</div>
 		}
+		if v.RemoteUninstallAccepted {
+			<p class="muted">Агенту отправлена команда снять пакет tgproxy со своего хоста; он выполнит её в ближайшие секунды.</p>
+		} else if v.RemoteUninstallError != "" {
+			<div class="alert alert-warn" role="status">Не удалось попросить агента удалить пакет с хоста: { v.RemoteUninstallError }. Запись на сервере удалена.</div>
+		} else if !v.RemoteUninstallAttempted {
+			<p class="muted">Команда на удаление пакета с хоста не отправлена: сервер не настроен на удалённую деинсталляцию.</p>
+		}
 		<div class="form-actions">
 			<button type="button" class="btn btn-primary" data-modal-close>Готово</button>
 		</div>

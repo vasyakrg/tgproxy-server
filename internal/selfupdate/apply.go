@@ -72,10 +72,18 @@ type Executor interface {
 }
 
 // Request — содержимое файла request.
+//
+// Action="" — установка подписанного релиза (Version, Component). Action="uninstall" —
+// удаление пакета с хоста по команде сервера (аналог dpkg --purge); Version/Component
+// при этом необязательны, но если заданы — проверяются как обычно.
 type Request struct {
 	Version   string `json:"version"`
 	Component string `json:"component"`
+	Action    string `json:"action,omitempty"`
 }
+
+// ActionUninstall — request.action для удалённой деинсталляции пакета.
+const ActionUninstall = "uninstall"
 
 // Result — содержимое updates/result.json.
 type Result struct {
@@ -202,7 +210,11 @@ func (a *Applier) Apply(ctx context.Context) error {
 	req, err := a.readRequest()
 	if err == nil {
 		res.Version = req.Version
-		res.RolledBack, err = a.run(ctx, req)
+		if req.Action == ActionUninstall {
+			err = a.uninstall(ctx)
+		} else {
+			res.RolledBack, err = a.run(ctx, req)
+		}
 	}
 	res.OK = err == nil
 	if err == nil {
@@ -213,13 +225,29 @@ func (a *Applier) Apply(ctx context.Context) error {
 		a.logf("ошибка: %v", err)
 	}
 	res.At = a.c.Now().UTC().Format(time.RFC3339)
-	if werr := a.writeResult(res); werr != nil {
-		a.logf("result.json: %v", werr)
-		if err == nil {
-			err = werr
+	// При успешном uninstall пакет уже удалён вместе с data_dir: записывать
+	// result.json некуда, и его отсутствие не должно превращать успех в ошибку.
+	if err != nil || req.Action != ActionUninstall {
+		if werr := a.writeResult(res); werr != nil {
+			a.logf("result.json: %v", werr)
+			if err == nil {
+				err = werr
+			}
 		}
 	}
 	return err
+}
+
+// uninstall удаляет пакет с хоста по команде сервера. prerm останавливает и
+// отключает юниты, postrm при purge чистит данные, конфиги и учётку доступа.
+// Вызывается изнутри tgproxy-update-agent.service — prerm намеренно не
+// останавливает update apply, иначе dpkg был бы убит посреди удаления.
+func (a *Applier) uninstall(ctx context.Context) error {
+	a.logf("удаление пакета по команде сервера")
+	if err := a.c.Exec.Run(ctx, "dpkg", "--purge", "tgproxy"); err != nil {
+		return fmt.Errorf("dpkg --purge: %w", err)
+	}
+	return nil
 }
 
 func (a *Applier) lock() (func(), error) {
@@ -326,11 +354,24 @@ func ParseRequest(r io.Reader) (Request, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Request{}, errors.New("request: лишние данные после JSON")
 	}
-	if !versionRe.MatchString(req.Version) {
-		return Request{}, errors.New("request: недопустимая версия")
-	}
-	if req.Component != ComponentServer && req.Component != ComponentAgent {
-		return Request{}, errors.New("request: component должен быть server или agent")
+	switch req.Action {
+	case "":
+		if !versionRe.MatchString(req.Version) {
+			return Request{}, errors.New("request: недопустимая версия")
+		}
+		if req.Component != ComponentServer && req.Component != ComponentAgent {
+			return Request{}, errors.New("request: component должен быть server или agent")
+		}
+	case ActionUninstall:
+		// Удаление — только агент: клиент сервера не должен уметь снести сам сервер.
+		if req.Component != "" && req.Component != ComponentAgent {
+			return Request{}, errors.New("request: uninstall допускается только для component=agent")
+		}
+		if req.Version != "" && !versionRe.MatchString(req.Version) {
+			return Request{}, errors.New("request: недопустимая версия")
+		}
+	default:
+		return Request{}, errors.New("request: неизвестное действие")
 	}
 	return req, nil
 }

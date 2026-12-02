@@ -159,6 +159,23 @@ ReadWritePaths=/data/tgproxy/agent
 
 Для сервера то же с `tgproxy-update-server.{path,service}`, `--component server`, `--work-dir /run/tgproxy-update-server`. После правки: `systemctl daemon-reload && systemctl restart tgproxy-update-agent.path`. Пустая строка перед новым значением обязательна (сбрасывает дефолт).
 
+## Удаление агента (вместе с пакетом на его хосте)
+
+UI «Агенты → ⋯ → Удалить» или `DELETE /api/v1/agents/{id}?confirm=yes`. Порядок: агент выводится из балансировки → сервер ждёт завершения запросов (до 30 с) → **просит агента снять пакет со своего хоста** → отзывает сертификаты (denylist) → удаляет запись из БД. Команда уходит по текущему каналу связи (`POST /_agent/uninstall`, mTLS), поэтому у недоступного агента её не будет — запись всё равно удаляется, а хост придётся почистить руками.
+
+Как это работает на хосте: агент не может удалить себя сам (юнит `tgproxy-agent.service` без привилегий), поэтому эндпоинт кладёт `updates/staged/request` с `action: uninstall`, а root-oneshot `tgproxy-update-agent.service` (его запускает path-юнит, когда файл появился) выполняет `dpkg --purge tgproxy`. `prerm` останавливает и отключает юниты, `postrm purge` чистит `/var/lib/tgproxy*`, `/var/cache/tgproxy`, `/etc/tgproxy` и учётку `tgproxy-deploy`. Ответ 202 означает «команда принята», а не «пакет уже удалён».
+
+Что видно после удаления:
+- в UI-панели результата и в JSON ответа — `remote_uninstall_attempted`, `remote_uninstall_accepted`, `remote_uninstall_error`; в аудите `agent.remove` — `uninstall=accepted|failed|skipped`;
+- на хосте агента: `journalctl -u tgproxy-update-agent -n 50` (строка «удаление пакета по команде сервера») и `dpkg -l tgproxy`.
+
+Когда пакет остался на хосте:
+- агент был недоступен (down, закрыт порт, нет канала), старой версии (эндпоинт отвечает 404) или его уже нет в реестре — причина в `remote_uninstall_error` (в UI — предупреждение с её текстом);
+- path-юнит `tgproxy-update-agent.path` выключен или его пути не совпадают с `data_dir` (см. «Нестандартный data_dir» выше);
+- на агенте не было прав на запись в `<data_dir>/updates`.
+
+Тогда — вручную на хосте: `sudo dpkg --purge tgproxy` (то же, что делает команда сервера). Пакет уже отозванного агента ставить обратно не нужно: для возврата агент ставится заново через enrollment-токен.
+
 ## MTProto
 
 Прокси для клиентов Telegram (FakeTLS, beta): клиент подключается по ссылке `tg://proxy?…`, трафик уходит в Telegram через агентов. Выключен по умолчанию. Дизайн и контракты — [mtproto.md](mtproto.md).

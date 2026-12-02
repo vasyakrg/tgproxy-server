@@ -16,6 +16,10 @@ import (
 // StatusPath — эндпоинт отчётности агента.
 const StatusPath = "/_agent/status"
 
+// UninstallPath — эндпоинт удалённой деинсталляции пакета tgproxy на хосте
+// агента (POST, ответ 202 — команда поставлена в очередь).
+const UninstallPath = "/_agent/uninstall"
+
 // AgentRef — адресат запроса. URL нужен только для mode=dial.
 type AgentRef struct {
 	ID   string

@@ -19,6 +19,7 @@ func (a *Agent) Handler() http.Handler {
 	mux.Handle("/_agent/egress", newEgressHandler())
 	mux.HandleFunc("POST /_agent/update", a.handleUpdate)
 	mux.HandleFunc("GET /_agent/update", a.handleUpdateStatus)
+	mux.HandleFunc("POST /_agent/uninstall", a.handleUninstall)
 	mux.HandleFunc("PUT /_agent/config", a.handleConfig)
 	mux.HandleFunc("POST /_agent/csr", a.handleCSR)
 	mux.HandleFunc("PUT /_agent/cert", a.handleCert)

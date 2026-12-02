@@ -354,7 +354,8 @@ func (s *Server) wirePKI(cfg *config.ServerConfig) error {
 		return fmt.Errorf("app: rotator: %w", err)
 	}
 	if p.remover, err = agents.NewRemover(agents.RemoverConfig{
-		Registry: s.reg, Repo: s.st.Agents(), Revoker: p.deny, Status: s.tr.Status, Log: s.logger,
+		Registry: s.reg, Repo: s.st.Agents(), Revoker: p.deny, Status: s.tr.Status,
+		Uninstall: agents.RemoteUninstall{Tr: s.tr}, Log: s.logger,
 	}); err != nil {
 		return fmt.Errorf("app: remover: %w", err)
 	}
