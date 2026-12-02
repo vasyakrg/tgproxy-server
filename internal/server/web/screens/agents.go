@@ -156,7 +156,7 @@ func makeAgentRow(v api.AgentView, serverVersion string, now time.Time) AgentRow
 		name = st.Agent.ID
 	}
 	row := AgentRowVM{
-		ID: st.Agent.ID, Name: name, Addr: agentAddr(st.Agent), Status: agentStatus(st),
+		ID: st.Agent.ID, Name: name, Addr: agentAddr(st.Agent), IP: v.PeerIP, Status: agentStatus(st),
 		Weight: strconv.Itoa(st.Agent.Weight), RPS: "—", RTT: "—", Inflight: "—", Version: "—", Cert: "—", Seen: "—", SeenMuted: true,
 		Draining: st.Draining,
 	}

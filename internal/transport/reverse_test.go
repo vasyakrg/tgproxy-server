@@ -184,6 +184,21 @@ func TestReverseStream20MB(t *testing.T) {
 	}
 }
 
+func TestReversePeerIP(t *testing.T) {
+	p := newPool(t)
+	if ip := p.PeerIP("a1"); ip != "" {
+		t.Fatalf("без соединений PeerIP=%q", ip)
+	}
+	attachAgent(t, p, "a1", okHandler)
+	if ip := p.PeerIP("a1"); ip != "127.0.0.1" {
+		t.Fatalf("PeerIP=%q, want 127.0.0.1", ip)
+	}
+	p.DropAgent("a1")
+	if ip := p.PeerIP("a1"); ip != "" {
+		t.Fatalf("после DropAgent PeerIP=%q", ip)
+	}
+}
+
 func TestReverseNoConnIsDialNotSent(t *testing.T) {
 	p := newPool(t)
 	_, err := rtGet(t, p, "ghost", "/tg/bot1:AAA/getMe")

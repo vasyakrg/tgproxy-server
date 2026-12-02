@@ -50,6 +50,7 @@ var statusOpts = []StatusOpt{
 // AgentRowVM — строка таблицы агентов.
 type AgentRowVM struct {
 	ID, Name, Addr string
+	IP             string // внешний адрес агента (reverse-соединение); пусто — неизвестен
 	LinkLabel      string
 	LinkTone       views.Tone
 	LinkConns      string // «2 соед.» или пусто
@@ -71,6 +72,14 @@ type AgentRowVM struct {
 	New            bool   // только что подключённый агент (?highlight=): строка подсвечивается
 	MTProto        bool   // агент объявил capability mtproto/1: показывается чип «MTProto»
 	DC             []DCVM // состояние DC (последняя проба агента), по возрастанию номера; в деталях агента
+}
+
+// IPLabel — «(1.2.3.4)» после имени агента; пусто, если адрес неизвестен.
+func (r AgentRowVM) IPLabel() string {
+	if r.IP == "" {
+		return ""
+	}
+	return " (" + r.IP + ")"
 }
 
 // DCVM — доступность одного DC Telegram с агента.

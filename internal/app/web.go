@@ -307,7 +307,7 @@ func (s *Server) mountAgents(rt *web.Router, a *auth.Auth, cfg *config.ServerCon
 		Rollout: func() *screens.RolloutHandle { return s.rolloutUI.Load() },
 	}
 	if p := s.pki; p != nil {
-		acfg.Rotator, acfg.Remover, acfg.Reverse = p.rotator, p.remover, p.pool
+		acfg.Rotator, acfg.Remover, acfg.Reverse, acfg.Peers = p.rotator, p.remover, p.pool, p.pool
 		acfg.Mode = api.TransportModeSetter{Agents: s.st.Agents(), Refs: s.reg, Transport: s.tr, Refresh: s.reg.Refresh}
 		if u, ok := gatewayURL(cfg, s.opts.GatewayURL); ok {
 			acfg.GatewayURL = u

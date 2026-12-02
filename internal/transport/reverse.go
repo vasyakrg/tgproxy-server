@@ -262,6 +262,29 @@ func (p *ReversePool) Conns(agentID string) int {
 	return len(p.conns[agentID])
 }
 
+// PeerIP — внешний адрес агента по его последнему живому reverse-соединению:
+// именно этот источник видит сервер (агент за NAT своего адреса не сообщает).
+// Пустая строка — соединений нет или адрес не читается.
+func (p *ReversePool) PeerIP(agentID string) string {
+	p.mu.Lock()
+	var raw net.Conn
+	if list := p.conns[agentID]; len(list) > 0 {
+		raw = list[len(list)-1].raw
+	}
+	p.mu.Unlock()
+	if raw == nil {
+		return ""
+	}
+	ra := raw.RemoteAddr()
+	if ra == nil {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(ra.String()); err == nil {
+		return host
+	}
+	return ra.String()
+}
+
 // candidates — живые соединения агента: менее загруженные, при равенстве
 // более новые — первыми.
 func (p *ReversePool) candidates(agentID string) []*revConn {

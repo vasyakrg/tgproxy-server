@@ -26,6 +26,7 @@ import (
 type fleet struct {
 	states   []agents.State
 	conns    map[string]int
+	peers    map[string]string
 	calls    []string
 	err      error
 	removeRs agents.RemoveResult
@@ -64,6 +65,8 @@ func (f *fleet) Remove(_ context.Context, id string) (agents.RemoveResult, error
 
 func (f *fleet) Conns(id string) int { return f.conns[id] }
 
+func (f *fleet) PeerIP(id string) string { return f.peers[id] }
+
 func (f *fleet) SetWeight(_ context.Context, id string, w int) error {
 	f.calls = append(f.calls, fmt.Sprintf("weight:%s:%d", id, w))
 	return f.err
@@ -95,10 +98,11 @@ func newAgentsEnv(t *testing.T, mod func(*api.AgentsConfig, *fleet)) *agentsEnv 
 	f := &fleet{
 		states: []agents.State{state("fra-1", store.ModeDial, true), state("waw-1", store.ModeReverse, true), state("ist-1", store.ModeDial, false)},
 		conns:  map[string]int{"waw-1": 2},
+		peers:  map[string]string{"waw-1": "203.0.113.9"},
 	}
 	st := memtest.New()
 	cfg := api.AgentsConfig{
-		Agents: f, Drainer: f, Rotator: f, Remover: f, Mode: f, Weight: f, Reverse: f, Audit: st.Audit(),
+		Agents: f, Drainer: f, Rotator: f, Remover: f, Mode: f, Weight: f, Reverse: f, Peers: f, Audit: st.Audit(),
 		GatewayURL: "https://srv:8444", Now: func() time.Time { return t0 },
 	}
 	if mod != nil {
@@ -151,6 +155,29 @@ func TestAgentsListShape(t *testing.T) {
 	}
 	if a := by["ist-1"]; a.Status != "down" || a.Up {
 		t.Errorf("ist-1: %+v", a)
+	}
+	// PeerIP — только адрес живого reverse-соединения; у dial-агента его нет.
+	if a := by["waw-1"]; a.PeerIP != "203.0.113.9" {
+		t.Errorf("waw-1 peer_ip %q", a.PeerIP)
+	}
+	if a := by["fra-1"]; a.PeerIP != "" {
+		t.Errorf("fra-1 peer_ip %q", a.PeerIP)
+	}
+	if a := by["ist-1"]; a.PeerIP != "" {
+		t.Errorf("ist-1 peer_ip %q", a.PeerIP)
+	}
+}
+
+func TestAgentPeerIPEmptyWithoutSource(t *testing.T) {
+	e := newAgentsEnv(t, func(cfg *api.AgentsConfig, _ *fleet) { cfg.Peers = nil })
+	var out struct {
+		Items []api.AgentJSON `json:"items"`
+	}
+	decode(t, e.call("GET", "/api/v1/agents", ""), &out)
+	for _, a := range out.Items {
+		if a.PeerIP != "" {
+			t.Errorf("%s: peer_ip %q без источника", a.ID, a.PeerIP)
+		}
 	}
 }
 

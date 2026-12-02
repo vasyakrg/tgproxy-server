@@ -79,6 +79,12 @@ type ReverseConns interface {
 	Conns(agentID string) int
 }
 
+// ReversePeers — внешний адрес агента по живому reverse-соединению
+// (реализует *transport.ReversePool).
+type ReversePeers interface {
+	PeerIP(agentID string) string
+}
+
 // WeightSetter меняет вес агента и применяет его в балансировщике (реализует *agents.Registry).
 type WeightSetter interface {
 	SetWeight(ctx context.Context, id string, weight int) error
@@ -100,7 +106,10 @@ type AgentsConfig struct {
 	Mode    ModeSetter
 	Weight  WeightSetter
 	Reverse ReverseConns // nil — соединения не показываются, защита «сначала both» отключена
-	Audit   store.AuditRepo
+	// Peers — источник внешнего IP агента (адрес его reverse-соединения).
+	// nil — IP не показывается.
+	Peers ReversePeers
+	Audit store.AuditRepo
 	// GatewayURL — публичный адрес agent_gateway (https://host:8444) для режимов reverse/both.
 	GatewayURL string
 	Logger     *slog.Logger
@@ -150,6 +159,9 @@ type AgentView struct {
 	State        agents.State
 	ReverseConns int
 	HasConns     bool // источник соединений подключён
+	// PeerIP — внешний адрес агента: источник его живого reverse-соединения
+	// (агент за NAT своего адреса не сообщает). Пусто — соединений нет.
+	PeerIP string
 }
 
 // List — снимок агентов.
@@ -181,6 +193,11 @@ func (s *AgentsService) view(st agents.State) AgentView {
 	v := AgentView{State: st}
 	if s.cfg.Reverse != nil {
 		v.ReverseConns, v.HasConns = s.cfg.Reverse.Conns(st.Agent.ID), true
+	}
+	if s.cfg.Peers != nil {
+		// Только адрес живого reverse-соединения: у dial-агента внешний адрес
+		// и так виден в url, дублировать его в скобках не нужно.
+		v.PeerIP = s.cfg.Peers.PeerIP(st.Agent.ID)
 	}
 	return v
 }
@@ -472,6 +489,7 @@ type AgentJSON struct {
 	Mode         string   `json:"mode"`
 	Link         string   `json:"link"` // dial | reverse | both (dial + живые обратные соединения)
 	ReverseConns *int     `json:"reverse_conns,omitempty"`
+	PeerIP       string   `json:"peer_ip,omitempty"` // внешний адрес агента (что видит сервер)
 	Weight       int      `json:"weight"`
 	Status       string   `json:"status"` // up | degraded | down | draining
 	Up           bool     `json:"up"`
@@ -514,6 +532,7 @@ func (v AgentView) ToJSON() AgentJSON {
 	out := AgentJSON{
 		ID: st.Agent.ID, Name: st.Agent.Name, URL: st.Agent.URL, Mode: string(st.Agent.Mode), Link: LinkOf(v),
 		Weight: st.Agent.Weight, Status: StatusOf(st), Up: st.Up, Draining: st.Draining,
+		PeerIP: v.PeerIP,
 	}
 	if v.HasConns {
 		n := v.ReverseConns

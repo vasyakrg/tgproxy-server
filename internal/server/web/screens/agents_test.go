@@ -50,6 +50,7 @@ type agFleet struct {
 	mu     sync.Mutex
 	states []agents.State
 	conns  map[string]int
+	peers  map[string]string
 	calls  []string
 	err    error
 	rm     agents.RemoveResult
@@ -80,7 +81,8 @@ func (f *agFleet) RotateNow(_ context.Context, id string) error { return f.rec("
 func (f *agFleet) Remove(_ context.Context, id string) (agents.RemoveResult, error) {
 	return f.rm, f.rec("remove:" + id)
 }
-func (f *agFleet) Conns(id string) int { return f.conns[id] }
+func (f *agFleet) Conns(id string) int     { return f.conns[id] }
+func (f *agFleet) PeerIP(id string) string { return f.peers[id] }
 func (f *agFleet) SetWeight(_ context.Context, id string, w int) error {
 	return f.rec(fmt.Sprintf("weight:%s:%d", id, w))
 }
@@ -182,6 +184,7 @@ func newAgFx(t *testing.T, o agOpts) *agFx {
 			agState("ist-1", store.ModeDial, false, "v1.4.1", 55),
 		},
 		conns: map[string]int{"waw-1": 2},
+		peers: map[string]string{"waw-1": "51.75.12.3"},
 	}
 	a.fleet.states[1].ConsecutiveFails = 1
 	a.fleet.states[0].Draining = false
@@ -192,7 +195,7 @@ func newAgFx(t *testing.T, o agOpts) *agFx {
 	deps := screens.AgentsDeps{Rollout: func() *screens.RolloutHandle { return a.rh }, Auth: f.a, ServerVersion: "v1.4.1", Logger: lg, Now: func() time.Time { return agNow }}
 	if !o.noService {
 		deps.Service = api.NewAgentsService(api.AgentsConfig{
-			Agents: a.fleet, Drainer: a.fleet, Rotator: a.fleet, Remover: a.fleet, Mode: a.fleet, Weight: a.fleet, Reverse: a.fleet,
+			Agents: a.fleet, Drainer: a.fleet, Rotator: a.fleet, Remover: a.fleet, Mode: a.fleet, Weight: a.fleet, Reverse: a.fleet, Peers: a.fleet,
 			Audit: f.st.Audit(), GatewayURL: "https://srv:8444", Logger: lg, Now: func() time.Time { return agNow },
 		})
 	}
@@ -281,7 +284,7 @@ func TestAgentsPage(t *testing.T) {
 		t, "страница", body,
 		"<title>Агенты — tgproxy</title>", "4 агента · 3 в работе · версия сервера v1.4.1", "+ Добавить агента", `href="/agents/new"`,
 		`id="agents-body"`, `hx-trigger="every 5s"`, `hx-include="#agents-filter"`, `id="agents-filter"`,
-		">fra-1<", "185.12.4.10:8443", "→ агент", "агент →", "· 2 соед.", "В работе", "Деградация", "Недоступен",
+		">fra-1<", "185.12.4.10:8443", "→ агент", "агент →", "· 2 соед.", "(51.75.12.3)", "В работе", "Деградация", "Недоступен",
 		"96", "182 мс", "v1.3.9", "ver-stale", "71 д", "88 д", "12 д", "tone-warn", "только что",
 		`aria-label="Вывести из балансировки (drain): fra-1"`, `aria-label="Перевыпустить сертификат: fra-1"`,
 		`aria-label="Сменить режим связи: fra-1"`, `aria-label="Ещё действия: fra-1"`, `id="agent-modal"`, `data-modal-open="agent-modal"`,
@@ -291,6 +294,10 @@ func TestAgentsPage(t *testing.T) {
 	}
 	if n := strings.Count(body, "<button"); n < 12 || strings.Contains(body, ">Drain</button>") {
 		t.Error("действия должны быть иконками с aria-label")
+	}
+	// Внешний IP в скобках — только у reverse-агента (waw-1): у dial он уже в адресе.
+	if n := strings.Count(body, "(51.75.12.3)"); n != 1 {
+		t.Errorf("внешний IP в скобках: %d раз", n)
 	}
 }
 

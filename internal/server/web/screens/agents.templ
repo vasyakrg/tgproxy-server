@@ -89,7 +89,7 @@ templ agentRow(r AgentRowVM, vm AgentsVM) {
 	<tr class={ templ.KV("row-new", r.New) }>
 		<td>
 			<div class="cell-stack">
-				<span class="cell-name">{ r.Name }</span>
+				<span class="cell-name">{ r.Name }{ r.IPLabel() }</span>
 				<span class="cell-sub col-id" title={ r.Addr }>{ r.Addr }</span>
 			</div>
 		</td>
