@@ -537,7 +537,7 @@ func (s *agentsScreen) deleteConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	renderFragment(w, r, http.StatusOK, ConfirmDialog(ConfirmVM{ //nolint:contextcheck // templ
 		Title: "Удалить агента?", Text: "Агент " + row.Name + " будет выведен из балансировки, его сертификаты попадут в denylist, запись удалится.",
-		Note:   "Сервер дождётся завершения запросов (до 30 с) и, если агент доступен, попросит его снять пакет tgproxy со своего хоста. Действие нельзя отменить: для возврата агент ставится заново.",
+		Note:   "Сервер дождётся завершения запросов (до 30 с). Действие нельзя отменить: для возврата агент ставится заново.",
 		Action: "/agents/" + id + "/delete", Label: "Удалить", Danger: true,
 	}))
 }
@@ -566,11 +566,7 @@ func (s *agentsScreen) remove(w http.ResponseWriter, r *http.Request) {
 	q, status := s.filters(r)
 	toast(w, "ok", "Агент «"+row.Name+"» удалён")
 	renderFragment(w, r, http.StatusOK, templ.Join( //nolint:contextcheck // templ
-		RemovedPanel(RemovedVM{
-			Name: row.Name, Revoked: res.Revoked, DrainTimedOut: res.DrainTimedOut, DrainUnchecked: res.DrainUnchecked,
-			RemoteUninstallAttempted: res.RemoteUninstallAttempted, RemoteUninstallAccepted: res.RemoteUninstallAccepted,
-			RemoteUninstallError: res.RemoteUninstallError,
-		}),
+		RemovedPanel(RemovedVM{Name: row.Name, Revoked: res.Revoked, DrainTimedOut: res.DrainTimedOut, DrainUnchecked: res.DrainUnchecked}),
 		AgentsBody(s.rows(r.Context(), q, status), true), //nolint:contextcheck // templ-компонент получает ctx в Render
 	))
 }

@@ -363,23 +363,8 @@ func (s *AgentsService) Remove(ctx context.Context, act Actor, id string, confir
 	if err != nil {
 		return res, err
 	}
-	s.record(ctx, act, AuditAgentRemove, id, fmt.Sprintf("revoked=%d drain_timeout=%t unchecked=%t uninstall=%s",
-		res.Revoked, res.DrainTimedOut, res.DrainUnchecked, uninstallStatus(res)))
+	s.record(ctx, act, AuditAgentRemove, id, fmt.Sprintf("revoked=%d drain_timeout=%t unchecked=%t", res.Revoked, res.DrainTimedOut, res.DrainUnchecked))
 	return res, nil
-}
-
-// uninstallStatus — короткий итог удалённой деинсталляции для аудита:
-// accepted (агент принял команду), failed (не достучались/отказ) или skipped
-// (попытки не было — агента нет в реестре или транспорт не настроен).
-func uninstallStatus(res RemoveResult) string {
-	switch {
-	case res.RemoteUninstallAccepted:
-		return "accepted"
-	case res.RemoteUninstallError != "":
-		return "failed"
-	default:
-		return "skipped"
-	}
 }
 
 // ---------- TransportModeSetter ----------
@@ -694,10 +679,6 @@ type removeJSON struct {
 	Revoked        int  `json:"revoked"`
 	DrainTimedOut  bool `json:"drain_timed_out"`
 	DrainUnchecked bool `json:"drain_unchecked"`
-	// Удалённая деинсталляция пакета на хосте агента (best-effort).
-	RemoteUninstallAttempted bool   `json:"remote_uninstall_attempted"`
-	RemoteUninstallAccepted  bool   `json:"remote_uninstall_accepted"`
-	RemoteUninstallError     string `json:"remote_uninstall_error,omitempty"`
 }
 
 func (a *AgentsAPI) remove(w http.ResponseWriter, r *http.Request) {
@@ -710,10 +691,5 @@ func (a *AgentsAPI) remove(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, removeJSON{
-		Revoked: res.Revoked, DrainTimedOut: res.DrainTimedOut, DrainUnchecked: res.DrainUnchecked,
-		RemoteUninstallAttempted: res.RemoteUninstallAttempted,
-		RemoteUninstallAccepted:  res.RemoteUninstallAccepted,
-		RemoteUninstallError:     res.RemoteUninstallError,
-	})
+	writeJSON(w, http.StatusOK, removeJSON{Revoked: res.Revoked, DrainTimedOut: res.DrainTimedOut, DrainUnchecked: res.DrainUnchecked})
 }

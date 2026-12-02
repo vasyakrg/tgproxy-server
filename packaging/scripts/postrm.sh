@@ -21,16 +21,6 @@ purge)
     if getent group tgproxy >/dev/null 2>&1; then
         delgroup --system tgproxy >/dev/null 2>&1 || groupdel tgproxy >/dev/null 2>&1 || true
     fi
-    # Учётка удалённого доступа (создаётся установщиком агента по SSH).
-    # После purge пакета её sudo-правило указывает в никуда — убираем и её.
-    rm -f /etc/sudoers.d/tgproxy-deploy
-    if getent passwd tgproxy-deploy >/dev/null 2>&1; then
-        deluser --system --remove-home tgproxy-deploy >/dev/null 2>&1 ||
-            userdel -r tgproxy-deploy >/dev/null 2>&1 || true
-    fi
-    if getent group tgproxy-deploy >/dev/null 2>&1; then
-        delgroup --system tgproxy-deploy >/dev/null 2>&1 || groupdel tgproxy-deploy >/dev/null 2>&1 || true
-    fi
     ;;
 failed-upgrade|abort-install|abort-upgrade) ;;
 *)

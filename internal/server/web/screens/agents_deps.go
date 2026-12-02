@@ -146,10 +146,6 @@ type RemovedVM struct {
 	Revoked        int
 	DrainTimedOut  bool
 	DrainUnchecked bool
-	// Удалённая деинсталляция пакета на хосте агента (best-effort).
-	RemoteUninstallAttempted bool
-	RemoteUninstallAccepted  bool
-	RemoteUninstallError     string
 }
 
 // MoreVM — карточка «⋯» агента.
