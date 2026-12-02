@@ -136,6 +136,64 @@ func TestRemoveUnreachableAgent(t *testing.T) {
 	}
 }
 
+type fakeUninstaller struct {
+	called atomic.Bool
+	err    error
+	ref    transport.AgentRef
+}
+
+func (f *fakeUninstaller) Uninstall(_ context.Context, ref transport.AgentRef) error {
+	f.called.Store(true)
+	f.ref = ref
+	return f.err
+}
+
+func TestRemoveRequestsRemoteUninstall(t *testing.T) {
+	ctx := context.Background()
+	u := &fakeUninstaller{}
+	e := newRemoveEnv(t, func(c *RemoverConfig) { c.Uninstall = u })
+	res, err := e.rm.Remove(ctx, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.called.Load() || !res.RemoteUninstallAttempted || !res.RemoteUninstallAccepted || res.RemoteUninstallError != "" {
+		t.Fatalf("uninstall: called=%v res=%+v", u.called.Load(), res)
+	}
+	if u.ref.ID != "a1" {
+		t.Fatalf("ref: %+v", u.ref)
+	}
+	if _, err := e.repo.Get(ctx, "a1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("agent still in repo: %v", err)
+	}
+}
+
+func TestRemoveUninstallFailureStillRemoves(t *testing.T) {
+	ctx := context.Background()
+	u := &fakeUninstaller{err: errors.New("agent offline")}
+	e := newRemoveEnv(t, func(c *RemoverConfig) { c.Uninstall = u })
+	res, err := e.rm.Remove(ctx, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.RemoteUninstallAttempted || res.RemoteUninstallAccepted || res.RemoteUninstallError == "" {
+		t.Fatalf("res=%+v", res)
+	}
+	if _, err := e.repo.Get(ctx, "a1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("agent still in repo: %v", err)
+	}
+	if res.Revoked != 2 {
+		t.Fatalf("revoked=%d", res.Revoked)
+	}
+}
+
+func TestRemoveWithoutUninstallerSkipsRemote(t *testing.T) {
+	e := newRemoveEnv(t, nil)
+	res, err := e.rm.Remove(context.Background(), "a1")
+	if err != nil || res.RemoteUninstallAttempted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
 func TestRemoveUnknownAgent(t *testing.T) {
 	e := newRemoveEnv(t, nil)
 	if _, err := e.rm.Remove(context.Background(), "zzz"); !errors.Is(err, store.ErrNotFound) {
