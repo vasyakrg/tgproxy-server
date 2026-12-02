@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,5 +39,23 @@ func TestUninstallIdempotent(t *testing.T) {
 		if resp := e.do(t, http.MethodPost, "/_agent/uninstall", nil, nil); resp.StatusCode != http.StatusAccepted { //nolint:bodyclose // см. выше
 			t.Fatalf("status=%d", resp.StatusCode)
 		}
+	}
+}
+
+// Предохранитель: на хосте включён сервер — отказываем до постановки команды,
+// чтобы purge не снёс сервер вместе с агентом (инцидент на tgfarm).
+func TestUninstallRefusedWhenHostRunsServer(t *testing.T) {
+	e, _ := startUpdateAgent(t, UpdateConfig{})
+	orig := hostRunsServer
+	hostRunsServer = func() (string, bool) {
+		return "/etc/systemd/system/multi-user.target.wants/tgproxy-server.service", true
+	}
+	t.Cleanup(func() { hostRunsServer = orig })
+	resp := e.do(t, http.MethodPost, "/_agent/uninstall", nil, nil) //nolint:bodyclose // закрывается в e.do
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status=%d, ожидался 409", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(e.cfg.DataDir, "updates", "staged", "request")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("request поставлен при отказе: %v", err)
 	}
 }

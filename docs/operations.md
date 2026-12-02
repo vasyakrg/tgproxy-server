@@ -165,6 +165,10 @@ UI «Агенты → ⋯ → Удалить» или `DELETE /api/v1/agents/{id
 
 Как это работает на хосте: агент не может удалить себя сам (юнит `tgproxy-agent.service` без привилегий), поэтому эндпоинт кладёт `updates/staged/request` с `action: uninstall`, а root-oneshot `tgproxy-update-agent.service` (его запускает path-юнит, когда файл появился) выполняет `dpkg --purge tgproxy`. `prerm` останавливает и отключает юниты, `postrm purge` чистит `/var/lib/tgproxy*`, `/var/cache/tgproxy`, `/etc/tgproxy` и учётку `tgproxy-deploy`. Ответ 202 означает «команда принята», а не «пакет уже удалён».
 
+**Предохранитель: на хосте работает сервер.** Пакет один на две роли (сервер и агент), поэтому purge на серверном хосте снёс бы сервер вместе с БД, CA и KEK. Поэтому при удалении агента обе стороны проверяют серверную роль: агент — сразу (отвечает `409` с причиной, команда не ставится), root-апплаер — ещё раз перед `dpkg --purge` (на случай, если request поставил старый агент или сервер включили, пока команда лежала). Признак роли — включённый серверный юнит: `/etc/systemd/system/tgproxy-server.service`, его `*.d` drop-in или wants-симлинк `multi-user.target.wants/tgproxy-server.service`. `/etc/tgproxy/server.yaml` признаком **не** является: пакет кладёт этот шаблон на любой хост, включая чистый агент. В UI такой отказ виден как `remote_uninstall_error` с причиной, в аудите `agent.remove` — `uninstall=failed`, запись агента при этом удаляется.
+
+Хост, где сервер запущен вручную и не включён в автозапуск (`systemctl start` без `enable`), маркера не даёт — проверка этого не увидит. Если на хосте действительно нужен только агент, а серверный юнит остался от прошлой настройки: `systemctl disable tgproxy-server.service` (и убедитесь, что сервер не запущен), после этого удаление агента сработает.
+
 Что видно после удаления:
 - в UI-панели результата и в JSON ответа — `remote_uninstall_attempted`, `remote_uninstall_accepted`, `remote_uninstall_error`; в аудите `agent.remove` — `uninstall=accepted|failed|skipped`;
 - на хосте агента: `journalctl -u tgproxy-update-agent -n 50` (строка «удаление пакета по команде сервера») и `dpkg -l tgproxy`.

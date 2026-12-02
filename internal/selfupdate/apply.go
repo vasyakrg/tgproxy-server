@@ -135,8 +135,11 @@ type Config struct {
 	AllowedUIDs []uint32
 	// ResultGID — группа result.json (tgproxy); <0 — не менять.
 	ResultGID int
-	Now       func() time.Time
-	Log       io.Writer
+	// ServerRolePaths — маркеры серверной роли для предохранителя при uninstall
+	// (nil — selfupdate.ServerRolePaths); тесты подменяют.
+	ServerRolePaths []string
+	Now             func() time.Time
+	Log             io.Writer
 }
 
 // Applier применяет обновление.
@@ -211,7 +214,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 	if err == nil {
 		res.Version = req.Version
 		if req.Action == ActionUninstall {
-			err = a.uninstall(ctx)
+			err = a.uninstall(ctx, req)
 		} else {
 			res.RolledBack, err = a.run(ctx, req)
 		}
@@ -242,7 +245,24 @@ func (a *Applier) Apply(ctx context.Context) error {
 // отключает юниты, postrm при purge чистит данные, конфиги и учётку доступа.
 // Вызывается изнутри tgproxy-update-agent.service — prerm намеренно не
 // останавливает update apply, иначе dpkg был бы убит посреди удаления.
-func (a *Applier) uninstall(ctx context.Context) error {
+//
+// Перед purge — предохранители. Они дублируют проверку агента намеренно:
+// request мог поставить старый агент (без проверки) или он мог полежать, пока
+// на хосте включали сервер. Пакет один на две роли, и purge на серверном хосте
+// сносит сервер вместе с его БД и KEK — ровно это случилось на tgfarm.
+func (a *Applier) uninstall(ctx context.Context, req Request) error {
+	if a.c.Component == ComponentServer {
+		return refuseUninstall("апплаер сервера пакет не удаляет (component=%s)", a.c.Component)
+	}
+	if req.Component != "" && a.c.Component != "" && req.Component != a.c.Component {
+		return refuseUninstall("команда для component=%s, а на хосте component=%s", req.Component, a.c.Component)
+	}
+	if marker, ok := hostRunsServerIn(a.c.ServerRolePaths); ok {
+		return refuseUninstall("на хосте работает сервер tgproxy (%s): сначала снимите серверную роль", marker)
+	}
+	if req.Version != "" && a.c.CurrentVersion != "" && req.Version != a.c.CurrentVersion {
+		return refuseUninstall("команда выдана для версии %s, на хосте %s", req.Version, a.c.CurrentVersion)
+	}
 	a.logf("удаление пакета по команде сервера")
 	if err := a.c.Exec.Run(ctx, "dpkg", "--purge", "tgproxy"); err != nil {
 		return fmt.Errorf("dpkg --purge: %w", err)
