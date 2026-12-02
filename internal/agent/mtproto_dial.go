@@ -56,7 +56,13 @@ type dcDialer struct {
 }
 
 func newDCDialer(testTable bool) *dcDialer {
-	return &dcDialer{d: &net.Dialer{KeepAlive: 30 * time.Second, Control: dcDialControl(testTable)}}
+	return &dcDialer{d: &net.Dialer{
+		// Мёртвый путь до DC (RST потерян, NAT/маршрут умер) обнаруживается
+		// keepalive'ом за ~30s, а не за минуты по умолчанию: клиент успевает
+		// переподключиться, вместо того чтобы «залипнуть» без ответа.
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3},
+		Control:         dcDialControl(testTable),
+	}}
 }
 
 // dial перебирает адреса по порядку в рамках общего ctx; возвращает первое

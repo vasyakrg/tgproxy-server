@@ -18,6 +18,11 @@ import (
 	"github.com/vasyakrg/tgproxy-server/internal/mtproto/faketls"
 )
 
+// keepAliveConfig — TCP keepalive клиентских соединений MTProto: мёртвый NAT
+// (мобильный клиент ушёл из сети, mapping протух) обнаруживается за ~1 минуту,
+// а не за часы. Живой простаивающий клиент отвечает на пробы и не рвётся.
+var keepAliveConfig = net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second, Interval: 10 * time.Second, Count: 3}
+
 // Reason — причина закрытия соединения muxListener-ом.
 type Reason string
 
@@ -280,6 +285,9 @@ func (l *Listener) handOff(c net.Conn) {
 
 // handle ведёт одно соединение: бан → лимиты → первая запись → разводка.
 func (l *Listener) handle(raw net.Conn) {
+	if tc, ok := raw.(*net.TCPConn); ok {
+		_ = tc.SetKeepAliveConfig(keepAliveConfig)
+	}
 	ip, ok := addrOf(raw.RemoteAddr())
 	if !ok {
 		_ = raw.Close()

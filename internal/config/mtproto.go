@@ -117,7 +117,12 @@ type AgentMTProtoConfig struct {
 	DialTimeout time.Duration `yaml:"dial_timeout"`
 	IdleTimeout time.Duration `yaml:"idle_timeout"`
 	MaxDuration time.Duration `yaml:"max_duration"`
-	IPv6        bool          `yaml:"ipv6"`
+	// DCIdleTimeout закрывает стрим, если от DC нет ни байта, пока клиент
+	// продолжает слать данные (мёртвый/зачерствевший путь agent → DC). Клиент
+	// увидит обрыв и переподключится вместо бесконечного «залипания».
+	// 0 — выключено; по умолчанию 90s.
+	DCIdleTimeout time.Duration `yaml:"dc_idle_timeout"`
+	IPv6          bool          `yaml:"ipv6"`
 	// ReverseConnsMin/Max — границы пула MTProto-соединений reverse/both
 	// (сервер просит размер через PUT /_agent/mtproto/pool, clamp в [min, max]).
 	ReverseConnsMin int `yaml:"reverse_conns_min"`
@@ -324,5 +329,12 @@ func (v *validator) agentMTProto(m AgentMTProtoConfig) {
 	}
 	if m.IdleTimeout > 0 && m.MaxDuration > 0 && m.IdleTimeout > m.MaxDuration {
 		v.add("mtproto.idle_timeout", "must not exceed mtproto.max_duration (%s), got %s", m.MaxDuration, m.IdleTimeout)
+	}
+	// 0 — выключено; минимальное окно 10s, чтобы не рвать живые, но молчаливые DC.
+	if m.DCIdleTimeout < 0 || (m.DCIdleTimeout > 0 && m.DCIdleTimeout < 10*time.Second) {
+		v.add("mtproto.dc_idle_timeout", "must be 0 (disabled) or >= 10s, got %s", m.DCIdleTimeout)
+	}
+	if m.DCIdleTimeout > 0 && m.MaxDuration > 0 && m.DCIdleTimeout > m.MaxDuration {
+		v.add("mtproto.dc_idle_timeout", "must not exceed mtproto.max_duration (%s), got %s", m.MaxDuration, m.DCIdleTimeout)
 	}
 }

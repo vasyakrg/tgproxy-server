@@ -50,6 +50,7 @@ type Recorder interface {
 type MTProtoRecorder interface {
 	MTProtoStreams(dc, delta int)
 	MTProtoDialError(dc int, kind string)
+	MTProtoStalled(dc int)                // стрим закрыт: клиент активен, от DC нет данных
 	MTProtoBytes(direction string, n int) // in: клиент → DC, out: DC → клиент
 }
 
@@ -57,6 +58,7 @@ type noopMTProtoRecorder struct{}
 
 func (noopMTProtoRecorder) MTProtoStreams(int, int)      {}
 func (noopMTProtoRecorder) MTProtoDialError(int, string) {}
+func (noopMTProtoRecorder) MTProtoStalled(int)           {}
 func (noopMTProtoRecorder) MTProtoBytes(string, int)     {}
 
 // mtprotoRec возвращает MTProtoRecorder текущего Recorder или no-op.

@@ -101,11 +101,12 @@ func DefaultAgent() *AgentConfig {
 		AllowedClientSAN: "tgproxy-server",
 		DataDir:          "/var/lib/tgproxy",
 		MTProto: AgentMTProtoConfig{
-			Enabled:     true,
-			MaxStreams:  10000,
-			DialTimeout: 5 * time.Second,
-			IdleTimeout: 5 * time.Minute,
-			MaxDuration: 24 * time.Hour,
+			Enabled:       true,
+			MaxStreams:    10000,
+			DialTimeout:   5 * time.Second,
+			IdleTimeout:   5 * time.Minute,
+			MaxDuration:   24 * time.Hour,
+			DCIdleTimeout: 90 * time.Second,
 
 			ReverseConnsMin: DefaultReverseConnsMin,
 			ReverseConnsMax: DefaultReverseConnsMax,

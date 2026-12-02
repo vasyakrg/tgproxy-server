@@ -30,6 +30,7 @@ type dcProber struct {
 
 	mu      sync.Mutex
 	state   map[int]transport.DCStatus
+	best    map[int]netip.AddrPort // ближайший (минимальный RTT) адрес DC
 	running bool
 }
 
@@ -38,6 +39,7 @@ func newDCProber(a *Agent) *dcProber {
 		a:      a,
 		wake:   make(chan struct{}, 1),
 		state:  make(map[int]transport.DCStatus),
+		best:   make(map[int]netip.AddrPort),
 		jitter: randJitter,
 	}
 	p.interval.Store(int64(a.cfg.MTProto.DCProbeInterval))
@@ -126,7 +128,10 @@ func (p *dcProber) dcs() []int {
 	return tgapi.KnownDCs()
 }
 
-// probeAll пробует все DC параллельно и дожидается результатов.
+// probeAll пробует все адреса каждого DC параллельно и дожидается результатов.
+// Побеждает ближайший (минимальный RTT) доступный адрес — релей открывает
+// соединение с него первым, поэтому клиент получает наименьший путь до DC,
+// а не адрес, который вшит в таблицу первым.
 func (p *dcProber) probeAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, dc := range p.dcs() {
@@ -134,32 +139,99 @@ func (p *dcProber) probeAll(ctx context.Context) {
 		if len(addrs) == 0 {
 			continue
 		}
-		wg.Go(func() { p.probeOne(ctx, dc, addrs[:1]) })
+		wg.Go(func() { p.probeDC(ctx, dc, addrs) })
 	}
 	wg.Wait()
 }
 
-func (p *dcProber) probeOne(ctx context.Context, dc int, addr []netip.AddrPort) {
+type probeResult struct {
+	ap  netip.AddrPort
+	rtt time.Duration
+	up  bool
+}
+
+// probeDC опрашивает все адреса одного DC и запоминает лучший из доступных.
+// Если ни один не ответил — DC down; прошлый выбор забывается.
+func (p *dcProber) probeDC(ctx context.Context, dc int, addrs []netip.AddrPort) {
+	results := make([]probeResult, len(addrs))
+	var wg sync.WaitGroup
+	for i, ap := range addrs {
+		wg.Go(func() { results[i] = p.probeAddr(ctx, ap) })
+	}
+	wg.Wait()
 	if ctx.Err() != nil {
-		return
+		return // остановка пробы, а не недоступность DC
+	}
+
+	prev, hadPrev := p.preferred(dc)
+	best, ok := pickNearest(results, prev, hadPrev)
+	st := transport.DCStatus{}
+	if ok {
+		st.Up = true
+		st.RTTMs = max(float64(best.rtt)/float64(time.Millisecond), 0.001)
+		st.Addr = best.ap.String()
+	}
+	p.mu.Lock()
+	p.state[dc] = st
+	if ok {
+		p.best[dc] = best.ap
+	} else {
+		delete(p.best, dc)
+	}
+	p.mu.Unlock()
+}
+
+// pickNearest выбирает адрес с минимальным RTT. Гистерезис: прошлый выбор
+// сохраняется, если он не намного медленнее лучшего (в пределах 20% + 15 мс) —
+// иначе соседние пробы заставляли бы релей прыгать между почти равными адресами.
+func pickNearest(results []probeResult, prev netip.AddrPort, hadPrev bool) (probeResult, bool) {
+	var best probeResult
+	ok := false
+	for _, r := range results {
+		if !r.up {
+			continue
+		}
+		if !ok || r.rtt < best.rtt {
+			best, ok = r, true
+		}
+	}
+	if !ok || !hadPrev {
+		return best, ok
+	}
+	for _, r := range results {
+		if r.up && r.ap == prev && float64(r.rtt) <= float64(best.rtt)*1.2+float64(15*time.Millisecond) {
+			return r, true
+		}
+	}
+	return best, true
+}
+
+// probeAddr — одна TCP-проба адреса (без отправки данных) тем же dialer'ом и
+// dial-control, что и релей.
+func (p *dcProber) probeAddr(ctx context.Context, ap netip.AddrPort) probeResult {
+	res := probeResult{ap: ap}
+	if ctx.Err() != nil {
+		return res
 	}
 	pctx, cancel := context.WithTimeout(ctx, p.a.mtp.cfg().DialTimeout)
 	defer cancel()
 	start := time.Now()
-	conn, err := p.a.mtp.dialFn(pctx, addr)
-	rtt := time.Since(start)
-	if ctx.Err() != nil {
-		return // остановка, а не недоступность DC
+	conn, err := p.a.mtp.dialFn(pctx, []netip.AddrPort{ap})
+	res.rtt = time.Since(start)
+	if err != nil || ctx.Err() != nil {
+		return res
 	}
-	st := transport.DCStatus{}
-	if err == nil {
-		_ = conn.Close()
-		st.Up = true
-		st.RTTMs = max(float64(rtt)/float64(time.Millisecond), 0.001)
-	}
+	_ = conn.Close()
+	res.up = true
+	return res
+}
+
+// preferred отдаёт выбранный адрес DC (ближайший из последней пробы).
+func (p *dcProber) preferred(dc int) (netip.AddrPort, bool) {
 	p.mu.Lock()
-	p.state[dc] = st
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	ap, ok := p.best[dc]
+	return ap, ok
 }
 
 // snapshot возвращает копию состояния DC для /_agent/status.

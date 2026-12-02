@@ -150,6 +150,14 @@ tgp_agent_mtproto_dial_errors_total{dc="2",kind="other"} 1
 tgp_agent_mtproto_dial_errors_total{dc="2",kind="refused"} 1
 `, "tgp_agent_mtproto_dial_errors_total")
 
+	a.MTProtoStalled(2)
+	a.MTProtoStalled(2)
+	cmp(t, a.mtp.stalled, `
+# HELP tgp_agent_mtproto_stalled_total MTProto streams closed by the DC stall watchdog.
+# TYPE tgp_agent_mtproto_stalled_total counter
+tgp_agent_mtproto_stalled_total{dc="2"} 2
+`, "tgp_agent_mtproto_stalled_total")
+
 	a.MTProtoBytes("in", 3)
 	a.MTProtoBytes("out", 0)
 	a.MTProtoBytes("x", 3)

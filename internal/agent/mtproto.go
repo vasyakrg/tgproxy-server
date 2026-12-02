@@ -117,6 +117,30 @@ func (r *mtprotoRelay) acquire() bool {
 
 func (r *mtprotoRelay) release() { r.streams.Add(-1) }
 
+// orderedAddrs возвращает адреса DC для dial, начиная с ближайшего по RTT
+// (результат проб), затем остальные как fallback. Это единственный способ
+// уменьшить путь agent → DC: номер DC выбирает клиент, а адрес внутри DC — мы.
+func (r *mtprotoRelay) orderedAddrs(dc int) []netip.AddrPort {
+	addrs := r.addrs(dc)
+	pref, ok := r.a.dcp.preferred(dc)
+	if !ok || len(addrs) < 2 {
+		return addrs
+	}
+	out := make([]netip.AddrPort, 0, len(addrs))
+	found := false
+	for _, ap := range addrs {
+		if ap == pref {
+			found = true
+			continue
+		}
+		out = append(out, ap)
+	}
+	if !found {
+		return addrs // предпочтение устарело (таблицу/оверрайд сменили) — порядок как есть
+	}
+	return append([]netip.AddrPort{pref}, out...)
+}
+
 // addrs возвращает адреса DC для dial: при ipv6 — сначала IPv6, затем IPv4.
 func (r *mtprotoRelay) addrs(dc int) []netip.AddrPort {
 	if r.override != nil {
@@ -150,7 +174,7 @@ func (r *mtprotoRelay) serve(w http.ResponseWriter, req *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "", "tgproxy: mtproto: dc mismatch")
 		return
 	}
-	addrs := r.addrs(dc)
+	addrs := r.orderedAddrs(dc)
 	if len(addrs) == 0 {
 		writeAgentError(w, http.StatusForbidden, "", "tgproxy: mtproto: dc not allowed")
 		return
@@ -202,7 +226,7 @@ func (r *mtprotoRelay) connect(w http.ResponseWriter, req *http.Request, dc int,
 }
 
 // relay шлёт 200 сразу после connect и гоняет байты r.Body <-> TCP <-> w до
-// EOF DC, ошибки, idle_timeout, max_duration или отмены запроса.
+// EOF DC, ошибки, idle_timeout, dc_idle_timeout, max_duration или отмены запроса.
 func (r *mtprotoRelay) relay(w http.ResponseWriter, req *http.Request, dc int, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	rc := http.NewResponseController(w)
@@ -215,15 +239,23 @@ func (r *mtprotoRelay) relay(w http.ResponseWriter, req *http.Request, dc int, c
 	}
 
 	start := r.a.now()
-	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
-	touch := func() { last.Store(time.Now().UnixNano()) }
+	var last, lastIn, lastOut atomic.Int64
+	now := func() int64 { return time.Now().UnixNano() }
+	// lastIn/lastOut стартуют с момента открытия стрима: watchdog считает
+	// «от DC нет данных» от начала, а не от эпохи, и не закрывает стрим,
+	// в котором клиент ещё ничего не отправил.
+	last.Store(now())
+	lastIn.Store(start.UnixNano())
+	lastOut.Store(start.UnixNano())
+	touch := func() { last.Store(now()) }
+	touchIn := func() { lastIn.Store(now()); touch() }
+	touchOut := func() { lastOut.Store(now()); touch() }
 
-	stopWatch := r.watch(req.Context(), conn, &last)
+	stopWatch := r.watch(req.Context(), conn, dc, &last, &lastIn, &lastOut)
 	var wg sync.WaitGroup
-	wg.Go(func() { r.upstream(req.Body, conn, touch) })
+	wg.Go(func() { r.upstream(req.Body, conn, touchIn) })
 
-	r.downstream(w, rc, conn, touch)
+	r.downstream(w, rc, conn, touchOut)
 
 	// DC закрыл поток/ошибка: рвём оба направления и дожидаемся горутин.
 	_ = conn.Close()
@@ -289,12 +321,15 @@ func (r *mtprotoRelay) downstream(w http.ResponseWriter, rc *http.ResponseContro
 	}
 }
 
-// watch закрывает conn по idle_timeout, max_duration или отмене запроса.
-// Без отдельной горутины: таймеры и context.AfterFunc; stop снимает все три.
-func (r *mtprotoRelay) watch(ctx context.Context, conn net.Conn, last *atomic.Int64) (stop func()) {
-	idle := r.cfg().IdleTimeout
+// watch закрывает conn по idle_timeout, dc_idle_timeout, max_duration или отмене
+// запроса. idle_timeout — пауза в обе стороны; dc_idle_timeout — клиент шлёт,
+// а от DC нет ни байта (мёртвый путь до DC, при котором обычный idle не
+// срабатывает из-за пингов клиента).
+func (r *mtprotoRelay) watch(ctx context.Context, conn net.Conn, dc int, last, lastIn, lastOut *atomic.Int64) (stop func()) {
+	cfg := r.cfg()
+	idle := cfg.IdleTimeout
 	closeConn := func() { _ = conn.Close() }
-	maxT := time.AfterFunc(r.cfg().MaxDuration, closeConn)
+	maxT := time.AfterFunc(cfg.MaxDuration, closeConn)
 	var idleT atomic.Pointer[time.Timer]
 	idleT.Store(time.AfterFunc(idle, func() {
 		since := time.Since(time.Unix(0, last.Load()))
@@ -306,6 +341,44 @@ func (r *mtprotoRelay) watch(ctx context.Context, conn net.Conn, last *atomic.In
 		}
 		closeConn()
 	}))
+
+	dcIdle := cfg.DCIdleTimeout
+	stopStall := func() {}
+	if dcIdle > 0 {
+		interval := min(dcIdle/4, 15*time.Second)
+		if interval < time.Second {
+			interval = time.Second
+		}
+		done := make(chan struct{})
+		halt := make(chan struct{})
+		go func() {
+			defer close(done)
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-halt:
+					return
+				case <-t.C:
+				}
+				in, out := lastIn.Load(), lastOut.Load()
+				// Клиент что-то отправлял (в т.ч. пинги) после последнего ответа DC,
+				// и ответа нет дольше dc_idle_timeout — путь до DC мёртв.
+				if in <= out || time.Since(time.Unix(0, out)) < dcIdle {
+					continue
+				}
+				r.a.mtprotoRec().MTProtoStalled(dc)
+				r.a.logger.Warn("mtproto stream stalled: no data from dc while client is active", "dc", dc)
+				closeConn()
+				return
+			}
+		}()
+		stopStall = func() {
+			close(halt)
+			<-done
+		}
+	}
+
 	stopCtx := context.AfterFunc(ctx, closeConn)
 	return func() {
 		stopCtx()
@@ -313,5 +386,6 @@ func (r *mtprotoRelay) watch(ctx context.Context, conn net.Conn, last *atomic.In
 		if t := idleT.Load(); t != nil {
 			t.Stop()
 		}
+		stopStall()
 	}
 }

@@ -104,6 +104,9 @@ func (r agentRecorder) Request(codeClass, phase string) {
 	r.Agent.Request(codeClass, phase)
 }
 
+// MTProtoStalled — стрим прерван watchdog'ом (клиент активен, от DC нет данных).
+func (r agentRecorder) MTProtoStalled(dc int) { r.Agent.MTProtoStalled(dc) }
+
 type agentMetricsServer struct {
 	srv    *http.Server
 	logger *slog.Logger

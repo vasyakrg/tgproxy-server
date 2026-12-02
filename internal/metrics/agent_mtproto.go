@@ -10,6 +10,7 @@ import (
 type agentMTProto struct {
 	streams *prometheus.GaugeVec
 	dialErr *prometheus.CounterVec
+	stalled *prometheus.CounterVec
 	bytes   *prometheus.CounterVec
 }
 
@@ -19,10 +20,12 @@ func newAgentMTProto(reg prometheus.Registerer) agentMTProto {
 			Help: "Active MTProto streams of the agent per DC."}, []string{"dc"}),
 		dialErr: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "agent_mtproto_dial_errors_total",
 			Help: "MTProto DC dial errors."}, []string{"dc", "kind"}),
+		stalled: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "agent_mtproto_stalled_total",
+			Help: "MTProto streams closed by the DC stall watchdog."}, []string{"dc"}),
 		bytes: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "agent_mtproto_bytes_total",
 			Help: "MTProto bytes relayed (in = client to DC, out = DC to client)."}, []string{"direction"}),
 	}
-	reg.MustRegister(m.streams, m.dialErr, m.bytes)
+	reg.MustRegister(m.streams, m.dialErr, m.stalled, m.bytes)
 	return m
 }
 
@@ -39,6 +42,11 @@ func (a *Agent) MTProtoDialError(dc int, kind string) {
 		kind = "other"
 	}
 	a.mtp.dialErr.WithLabelValues(strconv.Itoa(dc), kind).Inc()
+}
+
+// MTProtoStalled — стрим к DC закрыт watchdog'ом (клиент активен, от DC нет данных).
+func (a *Agent) MTProtoStalled(dc int) {
+	a.mtp.stalled.WithLabelValues(strconv.Itoa(dc)).Inc()
 }
 
 // MTProtoBytes — объём MTProto-трафика; direction: in|out. n<=0 игнорируется.

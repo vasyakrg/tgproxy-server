@@ -73,22 +73,101 @@ func TestProbeRealUnreachableDC(t *testing.T) {
 	}
 }
 
-func TestProbeUsesOneAddressPerDC(t *testing.T) {
+func TestProbeTriesEveryAddress(t *testing.T) {
 	dc := newFakeDC(t, holdDC)
 	e := newMTEnv(t, dc.addr)
-	e.cfg.OverrideMTProtoDCs(map[int][]netip.AddrPort{2: {dc.addr, netip.MustParseAddrPort("127.0.0.1:1")}})
+	closed := netip.MustParseAddrPort(closedAddr(t))
+	e.cfg.OverrideMTProtoDCs(map[int][]netip.AddrPort{2: {dc.addr, closed}})
 	a, err := New(e.cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got atomic.Int32
+	var calls atomic.Int32
 	a.mtp.dialFn = func(_ context.Context, addrs []netip.AddrPort) (net.Conn, error) {
-		got.Store(int32(len(addrs)))
+		if len(addrs) != 1 {
+			t.Errorf("проба одного адреса передала %d адресов", len(addrs))
+		}
+		calls.Add(1)
 		return nil, errors.New("x")
 	}
 	a.dcp.probeAll(context.Background())
-	if got.Load() != 1 {
-		t.Fatalf("проба передала %d адресов, want 1", got.Load())
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("проб было %d, want 2 (по одной на адрес)", got)
+	}
+	if st := a.dcp.snapshot()["2"]; st.Up {
+		t.Fatalf("все адреса недоступны, а DC up: %+v", st)
+	}
+}
+
+func TestProbeKeepsReachableAddressAndFallsBack(t *testing.T) {
+	dc := newFakeDC(t, holdDC)
+	e := newMTEnv(t, dc.addr)
+	closed := netip.MustParseAddrPort(closedAddr(t))
+	e.cfg.OverrideMTProtoDCs(map[int][]netip.AddrPort{2: {closed, dc.addr}})
+	a, err := New(e.cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.dcp.probeAll(context.Background())
+	st := a.dcp.snapshot()["2"]
+	if !st.Up || st.Addr != dc.addr.String() {
+		t.Fatalf("DC 2: %+v, want up через %s", st, dc.addr)
+	}
+}
+
+func TestPickNearest(t *testing.T) {
+	fast := netip.MustParseAddrPort("149.154.167.51:443")
+	slow := netip.MustParseAddrPort("95.161.76.100:443")
+	down := netip.MustParseAddrPort("149.154.175.50:443")
+	ms := time.Millisecond
+	cases := []struct {
+		name    string
+		res     []probeResult
+		prev    netip.AddrPort
+		hadPrev bool
+		want    netip.AddrPort
+		ok      bool
+	}{
+		{"min rtt", []probeResult{{fast, 20 * ms, true}, {slow, 80 * ms, true}}, netip.AddrPort{}, false, fast, true},
+		{"skip down", []probeResult{{down, 0, false}, {slow, 80 * ms, true}}, netip.AddrPort{}, false, slow, true},
+		{"all down", []probeResult{{down, 0, false}}, netip.AddrPort{}, false, netip.AddrPort{}, false},
+		{"hysteresis keeps prev", []probeResult{{fast, 20 * ms, true}, {slow, 30 * ms, true}}, slow, true, slow, true},
+		{"clearly faster wins", []probeResult{{fast, 20 * ms, true}, {slow, 200 * ms, true}}, slow, true, fast, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := pickNearest(c.res, c.prev, c.hadPrev)
+			if ok != c.ok || (ok && got.ap != c.want) {
+				t.Fatalf("got %+v ok=%v, want %v ok=%v", got, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
+func TestOrderedAddrsNearestFirst(t *testing.T) {
+	a1 := netip.MustParseAddrPort("149.154.167.51:443")
+	a2 := netip.MustParseAddrPort("95.161.76.100:443")
+	dc := newFakeDC(t, holdDC)
+	e := newMTEnv(t, dc.addr)
+	e.cfg.OverrideMTProtoDCs(map[int][]netip.AddrPort{2: {a1, a2}})
+	a, err := New(e.cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.dcp.mu.Lock()
+	a.dcp.best[2] = a2
+	a.dcp.mu.Unlock()
+	got := a.mtp.orderedAddrs(2)
+	if len(got) != 2 || got[0] != a2 || got[1] != a1 {
+		t.Fatalf("order=%v", got)
+	}
+	// Устаревшее предпочтение (адрес сменили) не теряет адреса.
+	a.dcp.mu.Lock()
+	a.dcp.best[2] = netip.MustParseAddrPort("149.154.175.50:443")
+	a.dcp.mu.Unlock()
+	got = a.mtp.orderedAddrs(2)
+	if len(got) != 2 || got[0] != a1 || got[1] != a2 {
+		t.Fatalf("stale order=%v", got)
 	}
 }
 

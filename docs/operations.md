@@ -257,7 +257,7 @@ UI «Агенты → ⋯ → Удалить» или `DELETE /api/v1/agents/{id
    - `tgp_mtproto_fallthrough_total` — соединения, отданные TLS-сайту (чужие зонды, клиенты с чужим секретом/временем, а также валидные клиенты, когда нет живых секретов или capable-агентов);
    - `tgp_mtproto_handshake_failures_total{reason}` (`timeout`, `bad_record`, `replay`, `conn_limit`);
    - `tgp_mtproto_streams{agent,dc}`, `tgp_mtproto_dc_up{agent,dc}`, `tgp_mtproto_dc_rtt_seconds{agent,dc}`, `tgp_mtproto_upstream_errors_total{agent,dc,phase}` (`dial`, `timeout`, `no_agent`, `unknown_dc`, `other`; `agent="none"` — агента для DC не нашлось), `tgp_mtproto_bytes_total{direction,agent}`;
-   - на агенте: `tgp_agent_mtproto_streams{dc}`, `tgp_agent_mtproto_dial_errors_total{dc,kind}`, `tgp_agent_mtproto_bytes_total{direction}`.
+   - на агенте: `tgp_agent_mtproto_streams{dc}`, `tgp_agent_mtproto_dial_errors_total{dc,kind}`, `tgp_agent_mtproto_stalled_total{dc}` (стрим закрыт watchdog'ом: клиент шлёт данные, от DC ничего), `tgp_agent_mtproto_bytes_total{direction}`.
 4. **Алерты** (Telegram админам): `mtproto_dc_unreachable` — DC недоступен со всех capable-агентов дольше минуты (проверьте фаервол агентов и маршрут до сетей Telegram); `mtproto_no_capable_agents` — MTProto включён, но нет живых агентов с поддержкой (версия, `mtproto.enabled` на агентах, статус агентов); `mtproto_overload` — больше 90% `mtproto.max_conns` дольше 5 минут (поднимайте лимит вместе с `LimitNOFILE` или добавьте листенер/сервер).
 5. **Причины отказов** в «Ошибках» (фаза `mtproto`, фильтр «Причина»; секрета в записи нет): `mtproto_replay` — повтор ClientHello (ретрансляция перехваченного рукопожатия; **учитывается автобаном**, см. «Баны и автобан»); `mtproto_conn_limit` — превышены `max_conns`, `max_conns_per_ip` (64 по умолчанию; за NAT много клиентов с одного IP), `max_pending_handshakes` или `max_conns` секрета (в автобан не идёт). `mtproto_bad_secret` в фильтре есть, но сервер её не выставляет.
 6. **Типичные случаи.**
@@ -266,13 +266,14 @@ UI «Агенты → ⋯ → Удалить» или `DELETE /api/v1/agents/{id
    - `upstream_errors_total{phase="timeout"|"dial"}` у одного агента: агент не достаёт DC (фаервол, маршрут); логи агента `mtproto dial failed`/`mtproto dial timeout`.
    - `phase="no_agent"`: для DC нет подходящего агента (все `down`, draining, без проб — первая проба идёт при старте агента и далее раз в `dc_probe_interval`).
    - Обрыв всех соединений агента при перезапуске/обновлении агента — штатно: клиент Telegram переподключается сам.
+   - **Клиент показывает большой «пинг до сервера»** (секунды вместо десятков миллисекунд). Пинг в клиенте — это RTT до DC Telegram, а путь такой: клиент → сервер → агент → DC. Номер DC выбирает клиент (данные аккаунта живут там), поэтому подменить DC нельзя; выбирать можно адрес внутри DC и агента. Что проверить: (1) матрица «MTProto» — `rtt_ms` и `addr` по каждому DC; агент сам берёт ближайший адрес DC из пробы, и если `addr` — далёкий узел, значит ближний недоступен с этого агента (фаервол/маршрут) — смотрите `dial_errors_total{dc,kind}`; (2) расстояние агент → DC: если агент сам далеко от Telegram, второй рычаг — добавить агента ближе к DC (клиенты поедут через него по EWMA, засеянной тем же `rtt_ms`); (3) `tgp_agent_mtproto_stalled_total{dc}` растёт — путь до DC умирает на живом клиенте, стрим закрывает `dc_idle_timeout` (клиент переподключится; если растёт постоянно — маршрут/NAT до DC, смените агента или хост).
    - Журнал соединений (`mtproto_sessions`: время, IP, секрет, DC, агент, байты, причина закрытия) хранится 30 суток. `close_reason` — какая сторона завершила relay первой:
 
      | `close_reason` | Что произошло |
      |---|---|
      | `client_eof` | клиент закрыл соединение (FIN) |
      | `client_error` | ошибка сокета клиента: RST, обрыв, клиент не принимает данные |
-     | `upstream_eof` | агент или DC завершил стрим (в т.ч. `idle_timeout`/`max_duration` агента) |
+     | `upstream_eof` | агент или DC завершил стрим (в т.ч. `idle_timeout`/`max_duration` агента или watchdog `dc_idle_timeout` — клиент активен, от DC нет данных; на агенте это `tgp_agent_mtproto_stalled_total{dc}`) |
      | `upstream_error` | ошибка стрима к агенту (обрыв h2, сброс стрима) |
      | `idle_timeout` | нет трафика `mtproto.idle_timeout` (mtg) |
      | `server_close` | соединение закрыл сервер: отзыв секрета, остановка, рестарт |

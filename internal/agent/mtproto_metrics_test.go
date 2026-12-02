@@ -15,11 +15,12 @@ type fakeMTRec struct {
 	streams map[int]int
 	peak    int
 	dialErr map[string]int
+	stalled map[int]int
 	bytes   map[string]int
 }
 
 func newFakeMTRec() *fakeMTRec {
-	return &fakeMTRec{streams: map[int]int{}, dialErr: map[string]int{}, bytes: map[string]int{}}
+	return &fakeMTRec{streams: map[int]int{}, dialErr: map[string]int{}, stalled: map[int]int{}, bytes: map[string]int{}}
 }
 
 func (r *fakeMTRec) MTProtoStreams(dc, d int) {
@@ -34,6 +35,12 @@ func (r *fakeMTRec) MTProtoDialError(dc int, kind string) {
 	r.dialErr[kind]++
 	r.mu.Unlock()
 	_ = dc
+}
+
+func (r *fakeMTRec) MTProtoStalled(dc int) {
+	r.mu.Lock()
+	r.stalled[dc]++
+	r.mu.Unlock()
 }
 
 func (r *fakeMTRec) MTProtoBytes(dir string, n int) {

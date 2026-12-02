@@ -27,6 +27,9 @@ mtproto:
   max_streams: 10000
   dial_timeout: 5s
   idle_timeout: 5m
+  # Закрыть стрим, если клиент шлёт данные, а от DC нет ни байта дольше этого
+  # времени: клиент переподключится вместо «залипания» без связи. 0 — выключено.
+  dc_idle_timeout: 90s
   max_duration: 24h
   ipv6: false
   reverse_conns_min: 2            # границы пула соединений для mode=reverse|both

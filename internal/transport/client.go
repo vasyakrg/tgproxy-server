@@ -78,4 +78,6 @@ type MTProtoStatus struct {
 type DCStatus struct {
 	Up    bool    `json:"up"`
 	RTTMs float64 `json:"rtt_ms"`
+	// Addr — выбранный (ближайший по RTT) адрес DC; у старых агентов поля нет.
+	Addr string `json:"addr,omitempty"`
 }

@@ -74,8 +74,8 @@ func TestMTProtoServerDefaults(t *testing.T) {
 func TestMTProtoAgentDefaults(t *testing.T) {
 	d := DefaultAgent().MTProto
 	want := AgentMTProtoConfig{Enabled: true, MaxStreams: 10000, DialTimeout: 5 * time.Second,
-		IdleTimeout: 5 * time.Minute, MaxDuration: 24 * time.Hour, DCProbeInterval: 30 * time.Second,
-		ReverseConnsMin: 2, ReverseConnsMax: 16}
+		IdleTimeout: 5 * time.Minute, MaxDuration: 24 * time.Hour, DCIdleTimeout: 90 * time.Second,
+		DCProbeInterval: 30 * time.Second, ReverseConnsMin: 2, ReverseConnsMax: 16}
 	if d != want {
 		t.Fatalf("defaults = %+v, want %+v", d, want)
 	}
@@ -252,6 +252,11 @@ func TestMTProtoAgentValidation(t *testing.T) {
 		{"probe too small", "mtproto:\n  dc_probe_interval: 500ms\n", "mtproto.dc_probe_interval"},
 		{"probe too large", "mtproto:\n  dc_probe_interval: 2h\n", "mtproto.dc_probe_interval"},
 		{"probe ok", "mtproto:\n  dc_probe_interval: 10s\n", ""},
+		{"dc idle negative", "mtproto:\n  dc_idle_timeout: -1s\n", "mtproto.dc_idle_timeout"},
+		{"dc idle too small", "mtproto:\n  dc_idle_timeout: 5s\n", "mtproto.dc_idle_timeout"},
+		{"dc idle disabled", "mtproto:\n  dc_idle_timeout: 0s\n", ""},
+		{"dc idle ok", "mtproto:\n  dc_idle_timeout: 2m\n", ""},
+		{"dc idle > max_duration", "mtproto:\n  max_duration: 1h\n  dc_idle_timeout: 2h\n", "mtproto.dc_idle_timeout"},
 		{"unknown", "mtproto:\n  bogus: 1\n", "mtproto.bogus: unknown field"},
 		{"ipv6", "mtproto:\n  ipv6: true\n", ""},
 		{"reverse min zero", "mtproto:\n  reverse_conns_min: 0\n", "mtproto.reverse_conns_min"},
