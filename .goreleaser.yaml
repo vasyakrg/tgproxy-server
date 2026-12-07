@@ -101,6 +101,32 @@ nfpms:
       - src: build/geoip/dbip-country-lite.mmdb
         dst: /usr/share/tgproxy/geoip/dbip-country-lite.mmdb
         file_info: {mode: 0644}
+      # Сайт-прикрытие для dedicated-листенера MTProto (docs/mtproto.md §18):
+      # шаблон под /usr/share/tgproxy/site; свой сайт — через mtproto.site_dir.
+      - src: packaging/site/index.html
+        dst: /usr/share/tgproxy/site/index.html
+        file_info: {mode: 0644}
+      - src: packaging/site/about.html
+        dst: /usr/share/tgproxy/site/about.html
+        file_info: {mode: 0644}
+      - src: packaging/site/style.css
+        dst: /usr/share/tgproxy/site/style.css
+        file_info: {mode: 0644}
+      - src: packaging/site/robots.txt
+        dst: /usr/share/tgproxy/site/robots.txt
+        file_info: {mode: 0644}
+      - src: packaging/site/.well-known/security.txt
+        dst: /usr/share/tgproxy/site/.well-known/security.txt
+        file_info: {mode: 0644}
+      - src: packaging/site/posts/logs-migration.html
+        dst: /usr/share/tgproxy/site/posts/logs-migration.html
+        file_info: {mode: 0644}
+      - src: packaging/site/posts/dns-two-networks.html
+        dst: /usr/share/tgproxy/site/posts/dns-two-networks.html
+        file_info: {mode: 0644}
+      - src: packaging/site/posts/backups-that-restore.html
+        dst: /usr/share/tgproxy/site/posts/backups-that-restore.html
+        file_info: {mode: 0644}
       # Лицензии сторонних компонентов (mtg и др.)
       - src: NOTICE
         dst: /usr/share/doc/tgproxy/NOTICE

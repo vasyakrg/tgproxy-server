@@ -1,0 +1,4 @@
+Contact: mailto:security@bildme.ru
+Expires: 2027-06-30T00:00:00Z
+Preferred-Languages: ru, en
+Canonical: https://tgfarm.bildme.ru/.well-known/security.txt
