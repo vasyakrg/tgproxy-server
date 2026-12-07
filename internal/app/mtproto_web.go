@@ -183,6 +183,7 @@ func (s *Server) mountMTProto(rt *web.Router, a *auth.Auth, kek *pki.KEK, protec
 		return api.ResolveMTProtoEndpoint(cfg.MTProto, cfg.Server.PublicBaseURL, cfg.Listen.Proxy)
 	}
 	svc := api.NewMTProtoService(s.st.MTProtoSecrets(), s.st.Audit(), kek, endpoint, s.logger, nil)
+	svc.SetWebProxy(s.cur.Load().cfg.MTProto.WebProxy.Enabled)
 	live = &mtprotoWeb{s: s}
 	var conns func(string) int
 	if s.mt != nil {

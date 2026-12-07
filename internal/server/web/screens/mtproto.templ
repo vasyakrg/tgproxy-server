@@ -272,6 +272,16 @@ templ MTLinkPanel(v MTLinkVM) {
 					@views.IconButton("Копировать https-ссылку", "copy", false, templ.Attributes{"data-copy": "mt-link-https"})
 				</div>
 			</div>
+			if v.Web != "" {
+				<div class="field">
+					<span class="field-label">WEB-прокси (bridge-страница)</span>
+					<div class="copy-row">
+						<code class="mono code-box" id="mt-link-web">{ v.Web }</code>
+						@views.IconButton("Копировать WEB-ссылку", "copy", false, templ.Attributes{"data-copy": "mt-link-web"})
+					</div>
+					<p class="hint">Только для клиентов с поддержкой WEB-прокси; страница открывается на домене fronting, ключ передаётся в параметре.</p>
+				</div>
+			}
 		}
 		<div class="form-actions">
 			<button type="button" class="btn btn-primary" data-modal-close>Готово</button>

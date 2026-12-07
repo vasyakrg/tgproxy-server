@@ -29,6 +29,7 @@ type Server struct {
 	undeliverable    prometheus.Counter
 	ingressCertAfter prometheus.Gauge
 	mtp              mtprotoMetrics
+	web              webproxyMetrics
 }
 
 // NewServerRegistry создаёт отдельный (не глобальный) реестр сервера.
@@ -70,6 +71,7 @@ func NewServerRegistry() (*prometheus.Registry, *Server) {
 			Namespace: namespace, Name: "ingress_cert_not_after_seconds", Help: "Ingress certificate NotAfter, unix seconds."}),
 	}
 	s.mtp = newMTProtoMetrics(reg)
+	s.web = newWebProxyMetrics(reg)
 	reg.MustRegister(s.requests, s.duration, s.upstream, s.retries, s.tg429, s.denied, s.agentUp,
 		s.agentInflight, s.agentReverse, s.enroll, s.noHealthy, s.buffered, s.longPoll,
 		s.webhookBlocked, s.installJobs, s.adminLogins, s.undeliverable, s.ingressCertAfter)

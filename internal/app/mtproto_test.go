@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -113,12 +115,39 @@ func tlsGet(t *testing.T, addr string) (string, int) {
 	return resp.TLS.PeerCertificates[0].Subject.CommonName, resp.StatusCode
 }
 
+// tlsGetBody — GET https://addr+path с проверкой сертификата ing.test; тело и код.
+func tlsGetBody(t *testing.T, addr, path string) (string, int) {
+	t.Helper()
+	cl := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: "ing.test"}}, //nolint:gosec // тестовый самоподписанный сертификат
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+addr+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s%s: %v", addr, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body), resp.StatusCode
+}
+
 func runMTProtoServer(t *testing.T, mode string) (proxyAddr, dedAddr string) {
 	t.Helper()
-	cfg := mtprotoServerConfig(t, "ing.test", mode)
+	return runMTProtoServerWith(t, mtprotoServerConfig(t, "ing.test", mode))
+}
+
+func runMTProtoServerWith(t *testing.T, cfg *config.ServerConfig) (proxyAddr, dedAddr string) {
+	t.Helper()
 	proxyLn, adminLn := listen(t), listen(t)
 	opts := ServerOptions{ProxyListener: proxyLn}
-	if mode != config.MTProtoListenShared {
+	if !cfg.MTProto.Shared() {
 		dl := listen(t)
 		opts.MTProtoListener = dl
 		dedAddr = dl.Addr().String()
@@ -159,6 +188,37 @@ func TestMTProtoDedicatedServesTLSStub(t *testing.T) {
 	// основной листенер прокси не обёрнут: обычный TLS
 	if cn, _ := tlsGet(t, proxy); cn != "ing.test" {
 		t.Fatalf("proxy cn = %q", cn)
+	}
+}
+
+// dedicated + mtproto.site_dir: fallthrough отдаёт статический сайт, а не 404.
+func TestMTProtoDedicatedServesSite(t *testing.T) {
+	cfg := mtprotoServerConfig(t, "ing.test", "127.0.0.1:0")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>cover</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.MTProto.SiteDir = dir
+	_, ded := runMTProtoServerWith(t, cfg)
+	body, code := tlsGetBody(t, ded, "/")
+	if code != http.StatusOK || !strings.Contains(body, "cover") {
+		t.Fatalf("сайт: code=%d body=%q", code, body)
+	}
+	if _, code := tlsGetBody(t, ded, "/missing.html"); code != http.StatusNotFound {
+		t.Fatalf("отсутствующий файл: code=%d", code)
+	}
+}
+
+// Каталог сайта проверяется при старте: сервер не поднимается с «сайтом»,
+// который отдаёт 404 на главной.
+func TestMTProtoSiteDirInvalid(t *testing.T) {
+	cfg := mtprotoServerConfig(t, "ing.test", "127.0.0.1:0")
+	cfg.MTProto.SiteDir = filepath.Join(t.TempDir(), "absent")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s, err := NewServer(context.Background(), cfg, logger)
+	if err == nil {
+		s.Close()
+		t.Fatal("несуществующий site_dir должен отвергаться при старте")
 	}
 }
 

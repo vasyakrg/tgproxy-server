@@ -107,6 +107,17 @@ geoip:
 #   # public_host: tg.example.com # хост в ссылке; пусто — хост server.public_base_url
 #   # public_port: 0              # порт в ссылке; 0 — порт листенера
 #   fronting_domain: ""           # обязателен при enabled: домен ВХОДНОГО сертификата (tls.*)
+#   site_dir: /srv/tgproxy/site   # сайт-прикрытие на fallthrough dedicated-листенера (каталог обязан
+#                                 # существовать и содержать index.html; только при listen: host:port)
+#   web_proxy:                    # WEB-прокси: bridge-страница на fronting_domain (docs/mtproto.md §18)
+#     enabled: false              # только при listen: host:port и mtproto.enabled
+#     carrier: https             # https | https-lanes | websocket | websocket-lanes
+#     max_sessions: 1024         # живых bridge-сессий процесса
+#     max_sessions_per_ip: 16    # сессий с одного адреса (0 — без лимита)
+#     max_sessions_per_secret: 256  # сессий на секрет (0 — без лимита)
+#     session_rate_per_min: 30   # открытий страницы/сессий с адреса в минуту (0 — без лимита)
+#     secret_rate_bps: 0         # квота полосы секрета, байт/с: in+out по всем его сессиям (0 — без квоты)
+#     secret_burst_bytes: 0      # запас квоты, байт (0 — секунда полосы; минимум 1 MiB)
 #   max_conns: 20000
 #   max_conns_per_ip: 64
 #   max_pending_handshakes: 1024

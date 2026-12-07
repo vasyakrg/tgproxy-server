@@ -12,6 +12,10 @@ const (
 	defaultMTProtoDCDownAfter  = time.Minute
 	defaultMTProtoOverloadFrac = 0.9
 	defaultMTProtoOverloadFor  = 5 * time.Minute
+	// Квота полосы WEB-прокси: тревога после 3 минут непрерывного шейпинга,
+	// отбой — после 5 минут без отложенных фрагментов.
+	defaultWebProxyThrottleFor   = 3 * time.Minute
+	defaultWebProxyThrottleClear = 5 * time.Minute
 )
 
 // MTProtoAgent — capable-агент (с поддержкой MTProto) и состояние его DC.
@@ -28,12 +32,26 @@ type MTProtoSnapshot struct {
 	Agents      []MTProtoAgent // только capable-агенты (up и с capability)
 	ActiveConns int            // активные клиентские соединения
 	MaxConns    int            // глобальный лимит; <= 0 → правило overload выключено
+	// WebProxyQuota — квота полосы секрета включена (web_proxy.secret_rate_bps > 0).
+	WebProxyQuota bool
+	// WebProxyThrottleIn/Out — монотонные счётчики DATA-фрагментов, отложенных
+	// квотой полосы с начала процесса (webproxy.Handler.ThrottleSnapshot).
+	WebProxyThrottleIn  uint64
+	WebProxyThrottleOut uint64
 }
 
 type mtprotoState struct {
 	dcDownSince map[int]time.Time
 	dcFiring    map[int]bool
 	overSince   time.Time
+	// Квота полосы WEB-прокси: счётчики предыдущего опроса, начало текущей
+	// серии троттлинга и последний момент, когда фрагменты откладывались.
+	throttleSince  time.Time
+	throttleLast   time.Time
+	throttleIn     uint64
+	throttleOut    uint64
+	throttleRunIn  uint64
+	throttleRunOut uint64
 }
 
 func mtprotoDCKey(dc int) string {
@@ -44,9 +62,12 @@ func mtprotoDCKey(dc int) string {
 //   - mtproto_dc_unreachable (ключ по DC): DC down на всех capable-агентах дольше 1 мин;
 //     resolved, когда DC поднялся хотя бы на одном;
 //   - mtproto_no_capable_agents: MTProto включён, capable-агентов 0;
-//   - mtproto_overload: ActiveConns > 90% MaxConns непрерывно 5 мин.
+//   - mtproto_overload: ActiveConns > 90% MaxConns непрерывно 5 мин;
+//   - mtproto_webproxy_throttle: квота полосы секрета (secret_rate_bps)
+//     откладывает DATA дольше 3 мин; resolved — 5 мин без отложенных
+//     фрагментов, при выключенной квоте или MTProto.
 //
-// При Enabled=false все три состояния сбрасываются (resolved).
+// При Enabled=false все состояния сбрасываются (resolved).
 func (e *Evaluator) ObserveMTProto(ctx context.Context, s MTProtoSnapshot) {
 	now := e.o.Clock()
 	e.mu.Lock()
@@ -114,6 +135,57 @@ func (e *Evaluator) ObserveMTProto(ctx context.Context, s MTProtoSnapshot) {
 			})
 		}
 	}
+
+	e.observeWebProxyThrottle(ctx, st, now, s)
+}
+
+// observeWebProxyThrottle применяет правило квоты полосы WEB-прокси. Тревога —
+// не разовый всплеск, а серия: фрагменты откладываются снова и снова не меньше
+// defaultWebProxyThrottleFor; отбой — defaultWebProxyThrottleClear без них, а
+// также при выключенной квоте или MTProto.
+func (e *Evaluator) observeWebProxyThrottle(ctx context.Context, st *mtprotoState, now time.Time, s MTProtoSnapshot) {
+	if !s.Enabled || !s.WebProxyQuota {
+		st.throttleSince, st.throttleLast = time.Time{}, time.Time{}
+		st.throttleRunIn, st.throttleRunOut = 0, 0
+		st.throttleIn, st.throttleOut = s.WebProxyThrottleIn, s.WebProxyThrottleOut
+		e.resolve(ctx, string(MTProtoWebProxyThrottle))
+		return
+	}
+	if s.WebProxyThrottleIn < st.throttleIn || s.WebProxyThrottleOut < st.throttleOut {
+		// Счётчики процесса сброшены (рестарт): начинаем серию заново, иначе
+		// отрицательная дельта стала бы огромным «всплеском».
+		st.throttleSince, st.throttleLast = time.Time{}, time.Time{}
+		st.throttleRunIn, st.throttleRunOut = 0, 0
+		st.throttleIn, st.throttleOut = s.WebProxyThrottleIn, s.WebProxyThrottleOut
+		return
+	}
+	if dIn, dOut := s.WebProxyThrottleIn-st.throttleIn, s.WebProxyThrottleOut-st.throttleOut; dIn > 0 || dOut > 0 {
+		if st.throttleSince.IsZero() {
+			st.throttleSince = now
+		}
+		st.throttleLast = now
+		st.throttleRunIn += dIn
+		st.throttleRunOut += dOut
+	}
+	st.throttleIn, st.throttleOut = s.WebProxyThrottleIn, s.WebProxyThrottleOut
+
+	if !st.throttleLast.IsZero() && now.Sub(st.throttleLast) >= defaultWebProxyThrottleClear {
+		st.throttleSince, st.throttleLast = time.Time{}, time.Time{}
+		st.throttleRunIn, st.throttleRunOut = 0, 0
+		e.resolve(ctx, string(MTProtoWebProxyThrottle))
+		return
+	}
+	if st.throttleSince.IsZero() || now.Sub(st.throttleSince) < defaultWebProxyThrottleFor {
+		return
+	}
+	span := now.Sub(st.throttleSince)
+	e.fire(ctx, Alert{
+		Type: MTProtoWebProxyThrottle, Severity: SeverityWarning,
+		Title: "WEB-прокси: квота полосы душит трафик",
+		Text: fmt.Sprintf("Квота полосы секрета упирается в предел %s: отложено %d фрагментов вверх и %d вниз (%.1f/с). Проверьте mtproto.web_proxy.secret_rate_bps и tgp_webproxy_bytes_total.",
+			span.Round(time.Second), st.throttleRunIn, st.throttleRunOut,
+			float64(st.throttleRunIn+st.throttleRunOut)/span.Seconds()),
+	})
 }
 
 // dcsDownEverywhere — DC, помеченные down на всех capable-агентах (и хотя бы

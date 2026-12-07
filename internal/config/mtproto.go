@@ -5,6 +5,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +87,11 @@ type MTProtoConfig struct {
 	// PublicPort — порт в ссылке; 0 — порт листенера.
 	PublicPort int `yaml:"public_port"`
 	// FrontingDomain — домен FakeTLS; обязан совпадать с доменом входного сертификата.
-	FrontingDomain       string        `yaml:"fronting_domain"`
+	FrontingDomain string `yaml:"fronting_domain"`
+	// SiteDir — каталог статического сайта-прикрытия на fallthrough
+	// dedicated-листенера (docs/mtproto.md §8). Абсолютный путь; пусто —
+	// заглушка 404, как раньше.
+	SiteDir              string        `yaml:"site_dir"`
 	MaxConns             int           `yaml:"max_conns"`
 	MaxConnsPerIP        int           `yaml:"max_conns_per_ip"`
 	MaxPendingHandshakes int           `yaml:"max_pending_handshakes"`
@@ -98,7 +103,42 @@ type MTProtoConfig struct {
 	// (agent.yaml: mtproto.dc_probe_interval, reverse_conns_min/max); серверных
 	// ключей для них нет, старые dc_probe_interval и agent_pool.reverse_conns
 	// отвергаются как неизвестные поля (docs/mtproto.md §10).
-	AgentPool MTProtoAgentPool `yaml:"agent_pool"`
+	// WebProxy — WEB-прокси Telegram (bridge-страница на том же домене).
+	WebProxy  MTProtoWebProxyConfig `yaml:"web_proxy"`
+	AgentPool MTProtoAgentPool      `yaml:"agent_pool"`
+}
+
+// MTProtoWebProxyConfig — WEB-прокси: bridge-страница и API переноса на домене
+// fronting_domain (docs/mtproto.md §11).
+type MTProtoWebProxyConfig struct {
+	// Enabled включает bridge-страницу и API /api/v1/session|up|down.
+	Enabled bool `yaml:"enabled"`
+	// Carrier — режим переноса: https (по умолчанию), https-lanes, websocket
+	// или websocket-lanes (docs/mtproto.md §18).
+	Carrier string `yaml:"carrier"`
+	// MaxSessions — живых bridge-сессий процесса (0 — умолчание 1024).
+	MaxSessions int `yaml:"max_sessions"`
+	// MaxSessionsPerIP — сессий с одного клиентского адреса (0 — без лимита).
+	MaxSessionsPerIP int `yaml:"max_sessions_per_ip"`
+	// MaxSessionsPerSecret — сессий на одном секрете MTProxy (0 — без лимита).
+	MaxSessionsPerSecret int `yaml:"max_sessions_per_secret"`
+	// SessionsPerMinutePerIP — бюджет открытий bridge-страницы и создания
+	// сессий с одного адреса, в минуту (0 — без лимита).
+	SessionsPerMinutePerIP int `yaml:"session_rate_per_min"`
+	// SecretRateBps — квота полосы секрета, байт в секунду: сумма payload
+	// in+out по всем сессиям секрета, общий token bucket (0 — без квоты).
+	SecretRateBps int `yaml:"secret_rate_bps"`
+	// SecretBurstBytes — запас квоты на секрет, байт (0 — секунда полосы;
+	// меньше самого крупного DATA-кадра поднимается до него).
+	SecretBurstBytes int `yaml:"secret_burst_bytes"`
+}
+
+// EffectiveCarrier возвращает действующий режим переноса с учётом умолчания.
+func (w MTProtoWebProxyConfig) EffectiveCarrier() string {
+	if w.Carrier == "" {
+		return "https"
+	}
+	return w.Carrier
 }
 
 // MTProtoAgentPool — пул потоков сервер -> агент.
@@ -143,13 +183,22 @@ const (
 	MaxDCProbeInterval = time.Hour
 )
 
+// maxWebProxyLimit — верхняя граница лимитов WEB-прокси (как у mtproto.max_conns).
+const maxWebProxyLimit = 1_000_000
+
+// maxWebProxyRate — верхняя граница квоты полосы WEB-прокси, байт/с и байт
+// burst (1 GiB/s): больше — не квота, а опечатка.
+const maxWebProxyRate = 1 << 30
+
 // Shared сообщает, что MTProto делит листенер с прокси ботов.
 func (m MTProtoConfig) Shared() bool { return m.Listen == MTProtoListenShared }
 
 // NeedsRestart сообщает, требует ли смена m -> next перезапуска сервера: enabled,
-// listen и fronting_domain применяются только при старте; остальное — по SIGHUP.
+// listen, fronting_domain и site_dir применяются только при старте; остальное — по SIGHUP.
 func (m MTProtoConfig) NeedsRestart(next MTProtoConfig) bool {
-	return m.Enabled != next.Enabled || m.Listen != next.Listen || m.FrontingDomain != next.FrontingDomain
+	return m.Enabled != next.Enabled || m.Listen != next.Listen ||
+		m.FrontingDomain != next.FrontingDomain || m.SiteDir != next.SiteDir ||
+		m.WebProxy != next.WebProxy
 }
 
 // OverrideMTProtoDCs подменяет таблицу DC агента (DC -> адреса; отрицательный
@@ -220,6 +269,46 @@ func (v *validator) mtproto(c *ServerConfig) {
 	if m.FrontingDomain != "" && !validFQDN(m.FrontingDomain) {
 		v.add("mtproto.fronting_domain", "want FQDN without port, e.g. tg.example.com, got %q", m.FrontingDomain)
 	}
+	if m.SiteDir != "" && !filepath.IsAbs(m.SiteDir) {
+		v.add("mtproto.site_dir", "must be absolute path, got %q", m.SiteDir)
+	}
+	switch c := m.WebProxy.EffectiveCarrier(); c {
+	case "https", "https-lanes", "websocket", "websocket-lanes":
+	default:
+		v.add("mtproto.web_proxy.carrier", "want https|https-lanes|websocket|websocket-lanes, got %q", c)
+	}
+	for _, lim := range []struct {
+		path string
+		val  int
+	}{
+		{"mtproto.web_proxy.max_sessions", m.WebProxy.MaxSessions},
+		{"mtproto.web_proxy.max_sessions_per_ip", m.WebProxy.MaxSessionsPerIP},
+		{"mtproto.web_proxy.max_sessions_per_secret", m.WebProxy.MaxSessionsPerSecret},
+		{"mtproto.web_proxy.session_rate_per_min", m.WebProxy.SessionsPerMinutePerIP},
+	} {
+		if lim.val < 0 || lim.val > maxWebProxyLimit {
+			v.add(lim.path, "must be in 0..%d, got %d", maxWebProxyLimit, lim.val)
+		}
+	}
+	for _, lim := range []struct {
+		path string
+		val  int
+	}{
+		{"mtproto.web_proxy.secret_rate_bps", m.WebProxy.SecretRateBps},
+		{"mtproto.web_proxy.secret_burst_bytes", m.WebProxy.SecretBurstBytes},
+	} {
+		if lim.val < 0 || lim.val > maxWebProxyRate {
+			v.add(lim.path, "must be in 0..%d, got %d", maxWebProxyRate, lim.val)
+		}
+	}
+	if m.WebProxy.Enabled {
+		if m.Shared() {
+			v.add("mtproto.web_proxy.enabled", "requires dedicated listen (host:port): fallthrough shared-листенера — обработчик Bot API")
+		}
+		if !m.Enabled {
+			v.add("mtproto.web_proxy.enabled", "requires mtproto.enabled: релею нужен локальный mux")
+		}
+	}
 	if !m.Enabled {
 		return
 	}
@@ -228,6 +317,9 @@ func (v *validator) mtproto(c *ServerConfig) {
 	}
 	if c.PKI.KEKFile == "" {
 		v.add("pki.kek_file", "required when mtproto.enabled (MTProto secrets are encrypted with the KEK)")
+	}
+	if m.SiteDir != "" && m.Shared() {
+		v.add("mtproto.site_dir", "requires dedicated listen (host:port): fallthrough shared-листенера — обработчик Bot API")
 	}
 	switch {
 	case m.Shared():

@@ -206,6 +206,7 @@ type Observer interface { // события mtg → метрики и журна
 
 **SHOULD**
 - Рекомендованный прод: dedicated `listen` на отдельном IP (блокировка IP MTProto-прокси не задевает Bot API).
+- `site_dir` — статический сайт-прикрытие на fallthrough dedicated-листенера: активный зонд, доведший TLS-рукопожатие до конца, видит обычный HTTPS-сайт, а не 404. Домен и сертификат те же, что у FakeTLS-входа. Каталог читается на каждый запрос (правка файлов — без рестарта), листинг каталогов и скрытые файлы (сегмент пути с точки, кроме стандартного `.well-known/`) не отдаются, методы — только `GET`/`HEAD`.
 - NTP на сервере (chrony/systemd-timesyncd); при старте сервер пишет в лог предупреждение о необходимости синхронизации времени (окно `time_skew`, по умолчанию 2 мин). Проверки `timedatectl` и отдельной метрики нет.
 - Лимит соединений на секрет (`max_conns`) и опц. CIDR секрета для «своих» групп пользователей.
 - Ротация секрета с `grace_until` (дефолт 0 — старый перестаёт работать сразу; максимум 720h). Старый секрет переименовывается в `<имя>~<id>`, новый наследует имя, CIDR, `max_conns` и `enabled`.
@@ -229,6 +230,7 @@ mtproto:
   public_host: ""              # хост в ссылке; пусто — хост server.public_base_url
   public_port: 0               # 0 — порт листенера (shared — listen.proxy, dedicated — mtproto.listen)
   fronting_domain: ""          # обязателен при enabled; = домен входного сертификата
+  site_dir: ""                 # статический сайт на fallthrough dedicated-листенера (абсолютный путь); пусто — 404
   max_conns: 20000
   max_conns_per_ip: 64
   max_pending_handshakes: 1024
@@ -236,6 +238,9 @@ mtproto:
   idle_timeout: 5m
   time_skew: 2m                # 30s..10m
   replay_cache: 4MiB           # 1MiB..256MiB; суффиксы B|KiB|MiB|GiB|KB|MB|GB
+  web_proxy:                   # WEB-прокси (bridge-страница), §18
+    enabled: false             # requires dedicated listen и mtproto.enabled
+    carrier: https             # https | https-lanes | websocket | websocket-lanes
   agent_pool:
     max_reverse_conns: 16      # потолок MTProto-соединений агента на сервере; согласуйте с agent reverse_conns_max
     max_streams_per_conn: 500  # порог загрузки соединения для роста пула reverse
@@ -258,7 +263,7 @@ mtproto:
   reverse_conns_max: 16        # >= reverse_conns_min
 ```
 
-Правила: `enabled`/`listen`/`fronting_domain` — только рестарт (при SIGHUP предупреждение «require restart, not applied»). По SIGHUP сервер применяет лимиты входа mux: `max_conns`, `max_conns_per_ip`, `max_pending_handshakes`, `handshake_timeout` (живые соединения не рвутся) и перепроверяет fd-бюджет; `public_host`/`public_port` подхватываются при следующей выдаче ссылки. Остальное (`idle_timeout`, `time_skew`, `replay_cache`, `agent_pool.*`) читается при старте — нужен рестарт. Серверных ключей `dc_probe_interval` и `agent_pool.reverse_conns` нет (они были зарезервированы в дизайне, но ничего не делали): период проб и границы пула — свойства агента (`agent.yaml`), а размер пула растёт по запросу сервера в пределах `max_reverse_conns`. Конфиг со старыми ключами не запустится: `mtproto.dc_probe_interval: unknown field` — удалите ключ. Агент по SIGHUP применяет `max_streams`, `dial/idle/dc_idle/max_duration`, `ipv6`, `dc_probe_interval`. Таблицу DC через YAML не подменить; для тестов — неэкспортируемый оверрайд, как `OverrideTelegramAPIURL` (`internal/config/defaults.go:123`). Валидация — `internal/config/validate.go` (`ValidateServer`, `ValidateAgent`): `fronting_domain` — FQDN из ≥2 меток без порта, wildcard и IP; `listen=shared` требует `tls.mode ≠ off`; dedicated `listen` не совпадает (один порт и совпадающий или wildcard-хост) с `listen.proxy/admin/metrics/agent_gateway`; `time_skew` ∈ [30s, 10m]; `replay_cache` ∈ [1MiB, 256MiB]; `enabled: true` требует `fronting_domain` и `pki.kek_file`; агент: `reverse_conns_max >= reverse_conns_min >= 1`, `idle_timeout <= max_duration`. Env-переменных/YAML для подмены таблицы DC нет.
+Правила: `enabled`/`listen`/`fronting_domain`/`site_dir`/`web_proxy.*` — только рестарт (при SIGHUP предупреждение «require restart, not applied»). `site_dir` — только для dedicated `listen` (fallthrough shared-листенера занят обработчиком Bot API), путь обязан быть абсолютным, а каталог — существовать и содержать `index.html`; иначе сервер не стартует (`app: mtproto site: …`). Относительный путь отвергается валидацией всегда, даже при `enabled: false`: у systemd без `WorkingDirectory` он означал бы `/`. `web_proxy.enabled` требует dedicated `listen` (fallthrough shared-листенера — обработчик Bot API) и включённого `mtproto.enabled`: релею нужен локальный mux; `carrier` вне `https|https-lanes|websocket|websocket-lanes` отвергается. По SIGHUP сервер применяет лимиты входа mux: `max_conns`, `max_conns_per_ip`, `max_pending_handshakes`, `handshake_timeout` (живые соединения не рвутся) и перепроверяет fd-бюджет; `public_host`/`public_port` подхватываются при следующей выдаче ссылки. Остальное (`idle_timeout`, `time_skew`, `replay_cache`, `agent_pool.*`) читается при старте — нужен рестарт. Серверных ключей `dc_probe_interval` и `agent_pool.reverse_conns` нет (они были зарезервированы в дизайне, но ничего не делали): период проб и границы пула — свойства агента (`agent.yaml`), а размер пула растёт по запросу сервера в пределах `max_reverse_conns`. Конфиг со старыми ключами не запустится: `mtproto.dc_probe_interval: unknown field` — удалите ключ. Агент по SIGHUP применяет `max_streams`, `dial/idle/dc_idle/max_duration`, `ipv6`, `dc_probe_interval`. Таблицу DC через YAML не подменить; для тестов — неэкспортируемый оверрайд, как `OverrideTelegramAPIURL` (`internal/config/defaults.go:123`). Валидация — `internal/config/validate.go` (`ValidateServer`, `ValidateAgent`): `fronting_domain` — FQDN из ≥2 меток без порта, wildcard и IP; `listen=shared` требует `tls.mode ≠ off`; dedicated `listen` не совпадает (один порт и совпадающий или wildcard-хост) с `listen.proxy/admin/metrics/agent_gateway`; `time_skew` ∈ [30s, 10m]; `replay_cache` ∈ [1MiB, 256MiB]; `enabled: true` требует `fronting_domain` и `pki.kek_file`; агент: `reverse_conns_max >= reverse_conns_min >= 1`, `idle_timeout <= max_duration`. Env-переменных/YAML для подмены таблицы DC нет.
 
 ## 11. Хранилище
 
@@ -290,18 +295,18 @@ mtproto_sessions (                   -- журнал соединений, reten
 | Метод | Путь | Поведение |
 |---|---|---|
 | GET | `/api/v1/mtproto/secrets` | `{items, disabled}`; элемент: id, name, prefix, cidrs, max_conns, enabled, `status` (`active\|grace\|disabled\|revoked`), created_at, revoked_at, grace_until, rotated_from, active_conns |
-| POST | `/api/v1/mtproto/secrets` | `{name, cidrs?, max_conns?}` → ключ генерирует сервер (`crypto/rand`, 16 байт); `201` + запись + `link {tg, https, qr_svg}` **один раз**; нет `public_host`/`fronting_domain` → секрет создан, вместо ссылки `link_error: endpoint_not_configured` |
+| POST | `/api/v1/mtproto/secrets` | `{name, cidrs?, max_conns?}` → ключ генерирует сервер (`crypto/rand`, 16 байт); `201` + запись + `link {tg, https, web?, qr_svg}` **один раз**; нет `public_host`/`fronting_domain` → секрет создан, вместо ссылки `link_error: endpoint_not_configured` |
 | PATCH | `/api/v1/mtproto/secrets/{id}` | name, cidrs, max_conns, enabled (частичное обновление) |
 | DELETE | `/api/v1/mtproto/secrets/{id}?confirm=yes` | отзыв: `revoked_at`, разрыв активных соединений (≤2 с); `204`; без `confirm=yes` — `400 confirm_required` |
 | POST | `/api/v1/mtproto/secrets/{id}/rotate` | `{grace?}` ("1h", 0…720h) → новый секрет (ссылка один раз), старый с `grace_until` |
-| GET | `/api/v1/mtproto/secrets/{id}/link` | только при свежем TOTP (≤5 мин, иначе `401 totp_required`); `{tg, https, qr_svg, disabled}`; аудит `mtproto_secret.reveal`; отозванный секрет — `404` |
+| GET | `/api/v1/mtproto/secrets/{id}/link` | только при свежем TOTP (≤5 мин, иначе `401 totp_required`); `{tg, https, web?, qr_svg, disabled}`; аудит `mtproto_secret.reveal`; отозванный секрет — `404` |
 | GET | `/api/v1/mtproto/stats` | `{enabled, agents[{agent_id, capable, streams, dc[{dc, up, rtt_ms, streams, errors}]}], totals{active_conns, bytes_in, bytes_out, secrets_active}}`; при выключенном MTProto — пустая матрица и нули |
 
-Ошибки: `422 validation` (поля), `404 not_found`, `409 endpoint_not_configured`. Имя секрета — до 64 символов (буквы, цифры, пробел, `.`, `_`, `-`), `max_conns` 0…1 000 000 (0 — без лимита). Аудит: `mtproto_secret.create|update|revoke|rotate|reveal` (ключ в аудит не попадает). Ссылка: `tg://proxy?server=<public_host>&port=<port>&secret=ee<hex key><hex fronting_domain>` и `https://t.me/proxy?…` (те же параметры).
+Ошибки: `422 validation` (поля), `404 not_found`, `409 endpoint_not_configured`. Имя секрета — до 64 символов (буквы, цифры, пробел, `.`, `_`, `-`), `max_conns` 0…1 000 000 (0 — без лимита). Аудит: `mtproto_secret.create|update|revoke|rotate|reveal` (ключ в аудит не попадает). Ссылка: `tg://proxy?server=<public_host>&port=<port>&secret=ee<hex key><hex fronting_domain>` и `https://t.me/proxy?…` (те же параметры). При `mtproto.web_proxy.enabled` в ответах появляется `web` — `https://<fronting_domain>/?bridge=<capability>` (capability выводится из байтов того же секрета, §18).
 
 **CLI** (`cmd/tgproxy/mtproto.go`, работает с БД напрямую, как `ban`/`access`; нужен `pki.kek_file`; действия пишутся в аудит): `tgproxy mtproto secret add --name <имя> [--cidr …] [--max-conns N] -c server.yaml`, `list`, `delete <id|name> [--yes]`, `rotate <id|name> [--grace 1h]`, `link <id|name>` (печатает ссылку; TOTP не требуется — доступ к хосту, БД и KEK уже даёт больше) — всё с `-c`; `tgproxy mtproto probe --link <tg://…>|--link-stdin [--dc 2] [--timeout 10s] [--handshake-only]` (тест-клиент §14, код возврата 0/1; `--link-stdin` — чтобы ссылка не попадала в `ps`; `--handshake-only` — только FakeTLS без обмена с DC).
 
-**UI** (`internal/server/web/screens`): вкладка «MTProto» — таблица секретов (префикс, статус, соединения, действия), модалка «Ссылка + QR» (запрос TOTP, если не свежий), создание, ротация и отзыв с подтверждением, матрица агент × DC (streams / RTT / up). «Агенты» — чип «MTProto» у capable-агентов. «Обзор» — ряды MTProto (соединения, полоса) при включённом MTProto. Графики — ряды `mtproto_conns`, `mtproto_bps` в `stats/timeseries`. «Ошибки» — фаза `mtproto` и причины `mtproto_replay`, `mtproto_conn_limit` (`mtproto_bad_secret` в списке причин есть, но резерв — сервер её не выставляет).
+**UI** (`internal/server/web/screens`): вкладка «MTProto» — таблица секретов (префикс, статус, соединения, действия), модалка «Ссылка + QR» (запрос TOTP, если не свежий; при включённом WEB-прокси — строка «WEB-прокси» со bridge-ссылкой), создание, ротация и отзыв с подтверждением, матрица агент × DC (streams / RTT / up). «Агенты» — чип «MTProto» у capable-агентов. «Обзор» — ряды MTProto (соединения, полоса) при включённом MTProto. Графики — ряды `mtproto_conns`, `mtproto_bps` в `stats/timeseries`. «Ошибки» — фаза `mtproto` и причины `mtproto_replay`, `mtproto_conn_limit` (`mtproto_bad_secret` в списке причин есть, но резерв — сервер её не выставляет).
 
 ## 13. Метрики и алерты
 
@@ -324,9 +329,25 @@ Server (`internal/metrics/server_mtproto.go`):
 
 Agent: `tgp_agent_mtproto_streams{dc}`, `tgp_agent_mtproto_dial_errors_total{dc,kind}` (`kind` = `dns\|refused\|timeout\|tls\|other`), `tgp_agent_mtproto_stalled_total{dc}` (стрим закрыт watchdog'ом `dc_idle_timeout`), `tgp_agent_mtproto_bytes_total{direction}` (`in` — клиент → DC, `out` — DC → клиент); дополнительно общие `tgp_agent_dial_errors_total{kind}`.
 
+WEB-прокси (`mtproto.web_proxy.enabled`, §18; `internal/metrics/server_webproxy.go`):
+
+| Метрика | Метки |
+|---|---|
+| `tgp_webproxy_sessions` (gauge) | — |
+| `tgp_webproxy_sessions_total` | `result` (`ok`, `limit`) |
+| `tgp_webproxy_secret_sessions` (gauge) | `secret` (имя секрета) |
+| `tgp_webproxy_streams` (gauge) | — |
+| `tgp_webproxy_bytes_total` | `direction` (`in` — клиент → Telegram, `out` — Telegram → клиент) |
+| `tgp_webproxy_rejections_total` | `reason` (`capability`, `token`, `session_limit`, `ip_limit`, `secret_limit`, `rate_limit`, `ws_busy`, `endpoint`, `request`) |
+| `tgp_webproxy_throttle_total` | `direction` (`in`, `out`) |
+| `tgp_webproxy_ws_conns` (gauge) | — |
+| `tgp_webproxy_session_duration_seconds` (histogram) | — |
+
+`secret` — имя секрета, capability которого открыл bridge-страницу; IP клиента и байты секрета в метки не попадают. `in`/`out` — payload кадров `DATA`; служебные кадры (`OPEN`, `CLOSE`, `WINDOW`, `PONG`) не считаются. `rejections_total`: `capability`/`token`/`request` — чужой запрос или сканирование, `*_limit` — сработавший лимит (§18), `ws_busy` — второй сокет на ту же сессию/поток, `endpoint` — эндпоинт чужого режима переноса.
+
 Кардинальность: `secret` = число секретов (≤ сотен, см. §15), `dc` ≤ 10, `agent` = число агентов. IP и ключи в метки не попадают.
 
-Алерты (`internal/server/notify/mtproto.go`; проверка раз в 5 с): `mtproto_dc_unreachable` (ключ по DC: DC down на всех capable-агентах > 1 мин, resolved — когда DC поднялся хотя бы на одном), `mtproto_no_capable_agents` (MTProto включён, capable-агентов 0), `mtproto_overload` (активных соединений > 90% `max_conns` непрерывно 5 мин). Дедуп/лимиты — общие.
+Алерты (`internal/server/notify/mtproto.go`; проверка раз в 5 с): `mtproto_dc_unreachable` (ключ по DC: DC down на всех capable-агентах > 1 мин, resolved — когда DC поднялся хотя бы на одном), `mtproto_no_capable_agents` (MTProto включён, capable-агентов 0), `mtproto_overload` (активных соединений > 90% `max_conns` непрерывно 5 мин), `mtproto_webproxy_throttle` (квота полосы секрета откладывает `DATA` дольше 3 мин; resolved — 5 мин без задержек, при `secret_rate_bps: 0` или выключенном MTProto). Дедуп/лимиты — общие.
 
 ## 14. Тестирование
 
@@ -382,3 +403,170 @@ Agent: `tgp_agent_mtproto_streams{dc}`, `tgp_agent_mtproto_dial_errors_total{dc,
 | ОВ-M7 | IPv6 от агента к DC | Закрыт: выключен по умолчанию (`ipv6: false`), включается на агенте |
 | ОВ-M8 | Поддержка PROXY protocol на внешнем MTProto-листенере (за L4-балансировщиком) | Закрыт: нет (клиентский IP только из `RemoteAddr`, §15 п. 7) |
 | ОВ-M9 | Срок «свежести» TOTP для показа ссылки | Закрыт: 5 минут (`auth.FreshTOTPWindow`) |
+## 18. WEB-прокси (bridge-страница)
+
+Транспорт для клиентов Telegram с типом прокси **WEB** (протокол v1 —
+`telegramdesktop/tproxy-server`). Клиент не открывает MTProto-соединение сам:
+он загружает bridge-страницу на домене fronting и мультиплексирует все свои
+MTProxy-потоки через неё. Полезная нагрузка остаётся обычным обфусцированным
+MTProto (FakeTLS + secret), поэтому авторизация, DC-маршрутизация и журнал — те
+же, что у обычного MTProto-входа.
+
+**Зачем.** Соединение к домену fronting — обычный HTTPS с настоящим
+сертификатом и правдоподобной страницей; DPI видит браузерный трафик, а не
+MTProto-хендшейк. Это дополнение к FakeTLS, а не замена: обычные ссылки
+`tg://proxy` продолжают работать.
+
+### Как включается
+
+```yaml
+mtproto:
+  enabled: true
+  listen: "203.0.113.10:443"      # только dedicated
+  fronting_domain: tgproxy.example.com
+  web_proxy:
+    enabled: true
+    carrier: https                # https | https-lanes | websocket | websocket-lanes
+    max_sessions: 1024            # живых сессий процесса
+    max_sessions_per_ip: 16       # сессий с одного адреса (0 — без лимита)
+    max_sessions_per_secret: 256  # сессий на секрет (0 — без лимита)
+    session_rate_per_min: 30      # открытий страницы/сессий с адреса в минуту (0 — без лимита)
+    secret_rate_bps: 0            # квота полосы секрета, байт/с (0 — без квоты)
+    secret_burst_bytes: 0         # запас квоты, байт (0 — секунда полосы)
+```
+
+Домен bridge-страницы — `fronting_domain`: он обязан входить в SAN входного
+сертификата (как и для FakeTLS). В UI/API у каждого секрета появляется WEB-ссылка:
+
+```text
+https://tgproxy.example.com/?bridge=<capability>
+```
+
+`capability = base64url(HMAC-SHA256(secret, "tdesktop-web-proxy-bridge-v1\n" + host))`,
+где `secret` — байты MTProxy-секрета в том виде, в каком их видит клиент
+(`ee || ключ || домен`). Отозванный секрет перестаёт пускать на bridge-страницу
+при следующем запросе: сервер сверяет capability со всеми действующими секретами.
+
+### Что обслуживается
+
+Всё — на том же dedicated-листенере и сертификате, до сайта-прикрытия:
+
+| Запрос | Поведение |
+|---|---|
+| `GET /?bridge=<cap>` | bridge-страница; capability не сошёлся, параметр не один или путь не `/` — локальный `404` без `no-store`-исключений, публичный сайт его не видит |
+| `POST /api/v1/session` | `Authorization: Bearer <bootstrap>`, тело — один `HELLO`; `200` + `X-Session-Token`, `X-Down-Cursor: 0`, `X-Carrier-Mode`, тело — `WELCOME`; лимит сессий — `503` + `Retry-After: 1`, исчерпанный бюджет попыток — `503` + `Retry-After: 20` |
+| `POST /api/v1/up` | `X-Up-Seq`, тело — пакет кадров; `204` + `X-Up-Ack`; повтор того же seq с тем же телом идемпотентен |
+| `POST /api/v1/down` | `X-Down-Cursor`, пустое тело; `200` + пакет кадров и новый курсор или `204`; новый опрос вытесняет предыдущий |
+| `GET /api/v1/ws` | WebSocket-режимы: подпротокол `tproxy-v1.<session-token>` или `tproxy-lane-v1.<session-token>.<stream_id>`, он же эхом в ответе; в `https`/`https-lanes` — локальный `404` |
+| `DELETE /api/v1/session` | закрывает сессию и все её потоки, `204`; в WebSocket-режимах работает так же |
+
+Кадры — `type:u8 | stream_id:u24 | payload_length:u32 | payload`: `OPEN`,
+`DATA`, `CLOSE`, `WINDOW`, `PONG` (клиент → релей), `WELCOME`, `DATA`,
+`CLOSE`, `WINDOW` (релей → клиент). `OPEN` открывает одно TCP-соединение к
+локальному fronting-листенеру mux с **PROXY v2** и реальным IP клиента — дальше
+это обычное MTProto-соединение с обычными лимитами, банами и журналом.
+
+`https-lanes` — те же эндпоинты, но у каждого потока свой `X-Lane-ID` и свои
+seq/cursor: медленная загрузка не блокирует API другого потока. `https` проще и
+достаточен для одного-двух потоков.
+
+### WebSocket-режимы
+
+`websocket` и `websocket-lanes` сохраняют HTTPS-создание сессии (`HELLO` →
+`WELCOME` идёт по `POST /api/v1/session`) и переносят кадры сокетом: `GET
+/api/v1/ws` с подпротоколом, который релей эхом возвращает в
+`Sec-WebSocket-Protocol`. Сессионный токен едет в заголовке, поэтому журналы с
+заголовками на фронте и в релее включать нельзя.
+
+- `websocket` — один сокет `tproxy-v1.<session-token>`: каждое сообщение —
+  пакет полных кадров (≤ 2 MiB, ≤ 4096 кадров). Порядок и надёжность даёт
+  WebSocket, поэтому `X-Up-Seq`/`X-Down-Cursor` не нужны, а `WINDOW` остаётся
+  единственным механизмом backpressure. Второй сокет на ту же сессию, текст,
+  битый пакет и неверный подпротокол отвергаются.
+- `websocket-lanes` — по сокету на поток, `tproxy-lane-v1.<session-token>.<id>`:
+  id — канонический десятичный, не ноль, не переиспользуется в пределах сессии;
+  первое сообщение обязано начинаться с `OPEN`, все кадры сокета — только этого
+  потока. Обрыв сокета закрывает один поток (bridge отдаёт приложению `CLOSE`),
+  сессия и остальные потоки живут. Ошибка при *установке* нового канала для
+  bridge — отказ родительского переноса.
+- Живость: релей шлёт ping после каждого периода простоя (20 s) и закрывает
+  сокет после двух таких периодов без сообщения или pong. Потеря
+  мультиплексирующего сокета закрывает сессию и все потоки — возобновления
+  частично доставленного сокета в v1 нет.
+- CSP bridge-страницы в этих режимах добавляет `wss://<fronting_domain>` к
+  `connect-src 'self'`; в `https`/`https-lanes` страница по-прежнему не содержит
+  ни одного внешнего адреса (скрипт сокетных режимов подключается отдельным
+  файлом).
+
+### Лимиты и наблюдаемость
+
+Профиль `mtproto.web_proxy` ограничивает нагрузку (нули — без лимита, кроме
+`max_sessions`; лимиты читаются при старте, смена — рестарт):
+
+| Ключ | По умолчанию | Что ограничивает |
+|---|---|---|
+| `max_sessions` | 1024 | живых сессий процесса (`0` — умолчание) |
+| `max_sessions_per_ip` | 16 | сессий с одного клиентского адреса |
+| `max_sessions_per_secret` | 256 | сессий на одном секрете MTProxy |
+| `session_rate_per_min` | 30 | открытий bridge-страницы и созданий сессий с одного адреса в минуту (token bucket, burst = минутный лимит) |
+| `secret_rate_bps` | 0 | квота полосы секрета, байт/с: сумма payload `in`+`out` по всем его сессиям (0 — без квоты) |
+| `secret_burst_bytes` | 0 | запас квоты на секрет, байт (0 — секунда полосы; меньше `MAX_PAYLOAD` = 1 MiB поднимается до него) |
+
+Квота полосы — шейпинг, а не отказ: при исчерпанном ведре `DATA` задерживается
+до восстановления токенов, соединение и сессия живут. Один token bucket на
+секрет общий для `in` и `out` и для всех его сессий, поэтому утёкший или
+розданный секрет не съест полосу сервера целиком. Ведро обязано вмещать хотя бы
+один максимальный `DATA` (1 MiB), иначе кадр такого размера не прошёл бы
+никогда. Пока поток ждёт квоту, сессия считается активной (простой её не
+закроет), а в WebSocket-режимах read deadline сокета продлевается. Каждая
+пауза ограничена 5 с, чтобы отмена запроса и `DELETE` снимали ожидание сразу;
+дефицит меньше миллисекунды досыпается без busy-loop. Ожидание видно в
+`tgp_webproxy_throttle_total{direction}`; если оно не прекращается дольше
+3 минут, поднимается алерт `mtproto_webproxy_throttle` (отбой — 5 минут без
+отложенных фрагментов; тип можно выключить в настройках уведомлений).
+
+Сессия привязана к секрету: bootstrap-токен подписан именем секрета, capability
+которого открыл страницу, поэтому `max_sessions_per_secret` считает именно его.
+Bootstrap-токен живёт 2 минуты; если секрет отозвали или ротировали между
+загрузкой страницы и созданием сессии, создание получит `404` — клиент
+перезагрузит bridge-страницу. Отозванный секрет перестаёт приниматься при
+следующей проверке capability или токена; уже открытые сессии живут до простоя
+или `DELETE`. Исчерпанный бюджет попыток даёт
+`503` + `Retry-After: 20` при создании сессии и локальный `404` на странице
+(клиент перезагрузит bridge-страницу); лимиты сессий — `503` + `Retry-After: 1`.
+
+Наблюдаемость: `tgp_webproxy_sessions`, `tgp_webproxy_secret_sessions`,
+`tgp_webproxy_streams`, `tgp_webproxy_ws_conns` — текущее состояние;
+`tgp_webproxy_sessions_total{result}`, `tgp_webproxy_rejections_total{reason}`,
+`tgp_webproxy_bytes_total{direction}`, `tgp_webproxy_throttle_total{direction}`,
+`tgp_webproxy_session_duration_seconds` — потоки, шейпинг квоты и причины
+отказов (§13). IP клиента и байты секрета в метки не попадают.
+
+### Ограничения реализации (этап C)
+
+- Поддерживаются все четыре режима переноса протокола v1: `https`,
+  `https-lanes`, `websocket`, `websocket-lanes`. Режим фиксирован профилем
+  (конфигом) и вшит в bridge-страницу; клиенту настраивать нечего.
+- Состояние сессий — в памяти процесса: рестарт сервера рвёт сессии, клиент
+  перезагружает bridge-страницу и пересоздаёт потоки. Простаивающая сессия
+  закрывается через 10 минут.
+- Протокольные лимиты: 512 потоков и 8 MiB неотданных данных на сессию;
+  `DATA` ≤ 64 KiB, окно потока — 4 MiB в каждую сторону; сессий на процесс —
+  `max_sessions` (по умолчанию 1024). Сокетное сообщение — ≤ 2 MiB и ≤ 4096
+  кадров, буферы bridge — 32 MiB на мультиплекс и 8 MiB / 1024 элемента на
+  канал. Лимиты по адресу/секрету и rate-limit — «Лимиты и наблюдаемость».
+- Bridge-страница не использует cookie, storage, внешние скрипты и стили; CSP —
+  `default-src 'none'` + inline-скрипт с одноразовым nonce; `connect-src` —
+  `'self'`, а в сокетных режимах ещё и `wss://<fronting_domain>`.
+- Capability — не пароль от аккаунта, а производная секрета: её утечка означает
+  доступ к bridge-странице, но не к MTProto без самого секрета (его проверяет mux).
+
+### Проверка
+
+```sh
+curl -sS -D- "https://tgproxy.example.com/?bridge=<cap>" -o /dev/null   # 200 + CSP
+curl -sS -o /dev/null -w '%{http_code}\n' "https://tgproxy.example.com/?bridge=bad"  # 404
+```
+
+В браузере та же ссылка отдаёт пустую страницу «Connection» — без JS-ошибок в
+консоли; полноценно она работает только внутри клиента Telegram с поддержкой WEB.

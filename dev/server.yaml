@@ -79,6 +79,16 @@ access_rules:
 #   listen: shared                 # или отдельный адрес, напр. ":8453"
 #   public_host: proxy.example.com
 #   fronting_domain: www.example.com
+#   site_dir: /абсолютный/путь/к/dev/site   # статический сайт на fallthrough (только dedicated listen)
+#   web_proxy:
+#     enabled: true                # bridge-страница: https://<fronting_domain>/?bridge=…
+#     carrier: https               # https | https-lanes | websocket | websocket-lanes
+#     max_sessions: 1024           # лимиты: см. docs/mtproto.md §18
+#     max_sessions_per_ip: 16
+#     max_sessions_per_secret: 256
+#     session_rate_per_min: 30
+#     secret_rate_bps: 0           # квота полосы секрета, байт/с (0 — без квоты)
+#     secret_burst_bytes: 0        # запас квоты, байт (0 — секунда полосы)
 
 logging:
   level: debug

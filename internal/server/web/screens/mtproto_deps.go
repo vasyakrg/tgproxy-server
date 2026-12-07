@@ -123,6 +123,7 @@ type MTLinkVM struct {
 	Fresh bool   // секрет только что создан/повёрнут: «показано один раз»
 	TG    string
 	HTTPS string
+	Web   string // bridge-страница WEB-прокси; пусто — выключен
 	QR    string
 	// Err — ссылку собрать не удалось (endpoint не настроен).
 	Err string

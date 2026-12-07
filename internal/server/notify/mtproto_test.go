@@ -183,3 +183,84 @@ func TestMTProtoAlertsDedupViaNotifier(t *testing.T) {
 		t.Fatalf("state = %s", got.State)
 	}
 }
+
+func TestMTProtoWebProxyThrottleSustained(t *testing.T) {
+	ev, al, c := mtpEval(t)
+	ctx := context.Background()
+	ags := []MTProtoAgent{agentDC("a", nil)}
+	snap := MTProtoSnapshot{Enabled: true, Agents: ags, WebProxyQuota: true, WebProxyThrottleIn: 1}
+	ev.ObserveMTProto(ctx, snap)
+	c.Add(2 * time.Minute)
+	snap.WebProxyThrottleIn, snap.WebProxyThrottleOut = 2, 1
+	ev.ObserveMTProto(ctx, snap)
+	if len(al.fired) != 0 {
+		t.Fatalf("fired early: %v", al.firedTypes())
+	}
+	c.Add(time.Minute)
+	snap.WebProxyThrottleIn = 3
+	ev.ObserveMTProto(ctx, snap)
+	if !slices.Equal(al.firedTypes(), []AlertType{MTProtoWebProxyThrottle}) {
+		t.Fatalf("fired = %v", al.firedTypes())
+	}
+	al.reset()
+	// Серия тишины короче clear — тревога не снимается.
+	c.Add(defaultWebProxyThrottleClear - time.Second)
+	ev.ObserveMTProto(ctx, snap)
+	if slices.Contains(al.resolved, string(MTProtoWebProxyThrottle)) {
+		t.Fatalf("resolved early: %v", al.resolved)
+	}
+	c.Add(time.Second)
+	ev.ObserveMTProto(ctx, snap)
+	if !slices.Contains(al.resolved, string(MTProtoWebProxyThrottle)) {
+		t.Fatalf("resolved = %v", al.resolved)
+	}
+}
+
+// Квота выключена (secret_rate_bps=0) — правило молчит, даже если счётчики растут.
+func TestMTProtoWebProxyThrottleQuotaOff(t *testing.T) {
+	ev, al, c := mtpEval(t)
+	ctx := context.Background()
+	snap := MTProtoSnapshot{Enabled: true, Agents: []MTProtoAgent{agentDC("a", nil)}, WebProxyThrottleIn: 100, WebProxyThrottleOut: 50}
+	ev.ObserveMTProto(ctx, snap)
+	c.Add(10 * time.Minute)
+	snap.WebProxyThrottleIn = 200
+	ev.ObserveMTProto(ctx, snap)
+	if len(al.fired) != 0 {
+		t.Fatalf("fired with quota off: %v", al.firedTypes())
+	}
+	if !slices.Contains(al.resolved, string(MTProtoWebProxyThrottle)) {
+		t.Fatalf("resolved = %v", al.resolved)
+	}
+}
+
+// Монотонные счётчики процесса сбросились (рестарт): серия начинается заново,
+// а не превращается в ложный всплеск из-за переполнения uint64.
+func TestMTProtoWebProxyThrottleCounterReset(t *testing.T) {
+	ev, al, c := mtpEval(t)
+	ctx := context.Background()
+	ags := []MTProtoAgent{agentDC("a", nil)}
+	snap := MTProtoSnapshot{Enabled: true, Agents: ags, WebProxyQuota: true, WebProxyThrottleIn: 1000}
+	ev.ObserveMTProto(ctx, snap)
+	c.Add(3 * time.Minute)
+	snap.WebProxyThrottleIn = 1001
+	ev.ObserveMTProto(ctx, snap)
+	if !slices.Contains(al.firedTypes(), MTProtoWebProxyThrottle) {
+		t.Fatalf("fired = %v", al.firedTypes())
+	}
+	al.reset()
+	snap.WebProxyThrottleIn = 1
+	ev.ObserveMTProto(ctx, snap)
+	c.Add(2 * time.Minute)
+	snap.WebProxyThrottleIn = 2
+	ev.ObserveMTProto(ctx, snap)
+	if len(al.fired) != 0 {
+		t.Fatalf("fired after reset early: %v", al.firedTypes())
+	}
+	// Серия после сброса отсчитывается от первого нового фрагмента.
+	c.Add(3 * time.Minute)
+	snap.WebProxyThrottleIn = 3
+	ev.ObserveMTProto(ctx, snap)
+	if !slices.Contains(al.firedTypes(), MTProtoWebProxyThrottle) {
+		t.Fatalf("fired = %v", al.firedTypes())
+	}
+}

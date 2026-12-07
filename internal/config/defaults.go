@@ -75,6 +75,13 @@ func DefaultServer() *ServerConfig {
 			IdleTimeout:          5 * time.Minute,
 			TimeSkew:             2 * time.Minute,
 			ReplayCache:          4 << 20,
+			WebProxy: MTProtoWebProxyConfig{
+				Carrier:                "https",
+				MaxSessions:            1024,
+				MaxSessionsPerIP:       16,
+				MaxSessionsPerSecret:   256,
+				SessionsPerMinutePerIP: 30,
+			},
 			AgentPool: MTProtoAgentPool{
 				MaxReverseConns:   DefaultReverseConnsMax,
 				MaxStreamsPerConn: 500,

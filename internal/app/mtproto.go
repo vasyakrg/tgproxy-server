@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,12 +20,14 @@ import (
 	"github.com/vasyakrg/tgproxy-server/internal/mtproto/mux"
 	"github.com/vasyakrg/tgproxy-server/internal/mtproto/trace"
 	"github.com/vasyakrg/tgproxy-server/internal/mtproto/upstream"
+	"github.com/vasyakrg/tgproxy-server/internal/mtproto/webproxy"
 	"github.com/vasyakrg/tgproxy-server/internal/pki"
 	"github.com/vasyakrg/tgproxy-server/internal/redact"
 	"github.com/vasyakrg/tgproxy-server/internal/server/access"
 	"github.com/vasyakrg/tgproxy-server/internal/server/agents"
 	"github.com/vasyakrg/tgproxy-server/internal/server/balancer"
 	"github.com/vasyakrg/tgproxy-server/internal/server/notify"
+	"github.com/vasyakrg/tgproxy-server/internal/server/site"
 	"github.com/vasyakrg/tgproxy-server/internal/store"
 )
 
@@ -44,9 +47,11 @@ type mtprotoState struct {
 	names    *secretNames
 	mobs     *mtproto.MetricsObserver
 	journal  *mtproto.Journal
-	trace    *trace.Registry // агент и причина закрытия для журнала
-	dcs      *dcCounters     // стримы/ошибки по (agent, dc) для матрицы UI
-	listener string          // метка tgp_mtproto_client_conns: shared|dedicated
+	trace    *trace.Registry   // агент и причина закрытия для журнала
+	dcs      *dcCounters       // стримы/ошибки по (agent, dc) для матрицы UI
+	listener string            // метка tgp_mtproto_client_conns: shared|dedicated
+	site     http.Handler      // fallthrough dedicated-листенера: сайт-прикрытие или заглушка 404
+	web      *webproxy.Handler // WEB-прокси: bridge-страница и API переноса
 }
 
 // Route реализует mux.Router: до создания Manager MTProto недоступен (fallthrough).
@@ -184,6 +189,39 @@ func (s *Server) wireMTProto(cfg *config.ServerConfig) error {
 	if !cfg.MTProto.Shared() {
 		m.listener = "dedicated"
 	}
+	if cfg.MTProto.WebProxy.Enabled {
+		web, werr := webproxy.New(webproxy.Options{
+			Host:    cfg.MTProto.FrontingDomain,
+			Carrier: cfg.MTProto.WebProxy.EffectiveCarrier(),
+			FrontingAddr: func() (netip.AddrPort, bool) {
+				ml := m.mux.Load()
+				if ml == nil {
+					return netip.AddrPort{}, false
+				}
+				return ml.FrontingAddr().AddrPort(), true
+			},
+			Secrets: s.bridgeSecrets(kek, cfg.MTProto.FrontingDomain),
+			Logger:  s.logger,
+			Metrics: s.obs.m,
+			Limits: webproxy.Limits{
+				MaxSessions:            cfg.MTProto.WebProxy.MaxSessions,
+				MaxSessionsPerIP:       cfg.MTProto.WebProxy.MaxSessionsPerIP,
+				MaxSessionsPerSecret:   cfg.MTProto.WebProxy.MaxSessionsPerSecret,
+				SessionsPerMinutePerIP: cfg.MTProto.WebProxy.SessionsPerMinutePerIP,
+				SecretRateBps:          cfg.MTProto.WebProxy.SecretRateBps,
+				SecretBurstBytes:       cfg.MTProto.WebProxy.SecretBurstBytes,
+			},
+		})
+		if werr != nil {
+			return fmt.Errorf("app: mtproto web_proxy: %w", werr)
+		}
+		m.web = web
+	}
+	siteH, err := mtprotoSite(cfg.MTProto, s.logger, m.web)
+	if err != nil {
+		return err
+	}
+	m.site = siteH
 	m.names = &secretNames{repo: s.st.MTProtoSecrets()}
 	m.mobs = mtproto.NewMetricsObserver(s.obs.m, m.names)
 	m.journal = mtproto.NewJournal(s.st.MTProtoSessions(), s.logger)
@@ -248,11 +286,25 @@ func (s *Server) observeMTProto(ctx context.Context) {
 	if s.mt == nil || s.obs == nil || s.obs.eval == nil {
 		return
 	}
-	var maxConns int
+	var maxConns, quotaBps int
 	if snap := s.cur.Load(); snap != nil {
 		maxConns = snap.cfg.MTProto.MaxConns
+		quotaBps = snap.cfg.MTProto.WebProxy.SecretRateBps
 	}
-	s.obs.eval.ObserveMTProto(ctx, mtprotoSnapshot(s.reg.List(), s.mt.journal.ActiveConns(), maxConns))
+	snap := mtprotoSnapshot(s.reg.List(), s.mt.journal.ActiveConns(), maxConns)
+	s.obs.eval.ObserveMTProto(ctx, withWebProxyThrottle(snap, quotaBps, s.mt.web))
+}
+
+// withWebProxyThrottle дополняет снимок MTProto состоянием квоты полосы
+// WEB-прокси: правилу нужны включённость квоты и монотонные счётчики того,
+// сколько DATA-фрагментов она отложила.
+func withWebProxyThrottle(snap notify.MTProtoSnapshot, rateBps int, h *webproxy.Handler) notify.MTProtoSnapshot {
+	if h == nil || rateBps <= 0 {
+		return snap
+	}
+	snap.WebProxyQuota = true
+	snap.WebProxyThrottleIn, snap.WebProxyThrottleOut = h.ThrottleSnapshot()
+	return snap
 }
 
 // syncMTProtoDCMetrics зеркалит состояние DC из статусов агентов в dc_up / dc_rtt_seconds.
@@ -356,7 +408,8 @@ func (s *Server) runMTProtoAgents(ctx context.Context, wg *sync.WaitGroup) {
 type mtRuntime struct {
 	mux   *mux.Listener
 	mgr   *mtproto.Manager
-	extra *http.Server // dedicated: TLS-сервер заглушки поверх mux; nil для shared
+	web   *webproxy.Handler // WEB-прокси (nil — выключен)
+	extra *http.Server      // dedicated: TLS-сервер заглушки поверх mux; nil для shared
 }
 
 // notFoundHandler — заглушка fallthrough на dedicated-листенере: обычный сайт-404.
@@ -364,6 +417,66 @@ func notFoundHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	})
+}
+
+// mtprotoSite — обработчик fallthrough dedicated-листенера: статический сайт из
+// mtproto.site_dir либо заглушка 404. Каталог проверяется при старте (сайт без
+// index.html — ошибка старта), поэтому обработчик собирается один раз.
+// web (WEB-прокси) получает свои запросы раньше сайта.
+func mtprotoSite(mc config.MTProtoConfig, logger *slog.Logger, web *webproxy.Handler) (http.Handler, error) {
+	fallback := notFoundHandler()
+	if mc.SiteDir != "" {
+		st, err := site.New(mc.SiteDir)
+		if err != nil {
+			return nil, fmt.Errorf("app: mtproto site: %w", err)
+		}
+		logger.Info("mtproto: fallthrough dedicated-листенера отдаёт сайт-прикрытие", "dir", mc.SiteDir)
+		fallback = st
+	}
+	if web == nil {
+		return fallback, nil
+	}
+	logger.Info("mtproto: WEB-прокси включён", "carrier", mc.WebProxy.EffectiveCarrier())
+	return siteWithBridge{web: web, fallback: fallback}, nil
+}
+
+// siteWithBridge отдаёт bridge-страницу и API WEB-прокси, а прочее — сайту.
+type siteWithBridge struct {
+	web      *webproxy.Handler
+	fallback http.Handler
+}
+
+func (h siteWithBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.web.Serve(w, r) {
+		return
+	}
+	h.fallback.ServeHTTP(w, r)
+}
+
+// bridgeSecrets отдаёт действующие секреты FakeTLS (ee || ключ || домен): имя
+// (метка метрик и лимит по секрету) и байты, по которым проверяется capability
+// bridge-страницы.
+func (s *Server) bridgeSecrets(kek *pki.KEK, domain string) func(context.Context) []webproxy.Secret {
+	return func(ctx context.Context) []webproxy.Secret {
+		rows, _, err := s.st.MTProtoSecrets().ListActive(ctx, time.Now())
+		if err != nil {
+			s.logger.Warn("mtproto: список секретов для bridge-страницы", "err", redact.Error(err))
+			return nil
+		}
+		out := make([]webproxy.Secret, 0, len(rows))
+		for _, row := range rows {
+			aad := "mtproto/" + strconv.FormatInt(row.ID, 10)
+			raw, err := kek.Open(row.SecretEnc, []byte(aad))
+			if err != nil || len(raw) != 16 {
+				continue
+			}
+			var key [16]byte
+			copy(key[:], raw)
+			clear(raw)
+			out = append(out, webproxy.Secret{Name: row.Name, Bytes: webproxy.FakeTLSSecret(key, domain)})
+		}
+		return out
+	}
 }
 
 // startMTProto оборачивает листенер в mux и создаёт Manager. shared: оборачивается
@@ -405,11 +518,11 @@ func (s *Server) startMTProto(cfg *config.ServerConfig, proxyLn net.Listener) (n
 		return nil, nil, fmt.Errorf("app: mtproto manager: %w", err)
 	}
 	s.mt.mgr.Store(mgr)
-	rt := &mtRuntime{mux: ml, mgr: mgr}
+	rt := &mtRuntime{mux: ml, mgr: mgr, web: s.mt.web}
 	if mc.Shared() {
 		return ml, rt, nil
 	}
-	rt.extra = newHTTPServer(notFoundHandler(), s.ingTLS, s.logger)
+	rt.extra = newHTTPServer(s.mt.site, s.ingTLS, s.logger)
 	return proxyLn, rt, nil
 }
 
@@ -417,6 +530,9 @@ func (s *Server) startMTProto(cfg *config.ServerConfig, proxyLn net.Listener) (n
 // до Shutdown HTTP-серверов: mux.Close ждёт обработчики MTProto-соединений.
 // После вызова Route() == nil, новые клиенты уходят в fallthrough.
 func (rt *mtRuntime) stop(ctx context.Context, logger *slog.Logger) {
+	if rt.web != nil {
+		rt.web.Close()
+	}
 	done := make(chan struct{})
 	go func() { _ = rt.mgr.Close(); close(done) }()
 	select {

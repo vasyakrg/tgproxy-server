@@ -296,7 +296,7 @@ func (s *Server) Reload(ctx context.Context) error {
 		s.logger.Warn("listen/tls/store/ban/geoip settings changed: restart required, not applied")
 	}
 	if old != nil && old.cfg.MTProto.NeedsRestart(cfg.MTProto) {
-		s.logger.Warn("mtproto: enabled/listen/fronting_domain require restart, not applied")
+		s.logger.Warn("mtproto: enabled/listen/fronting_domain/site_dir require restart, not applied")
 	}
 	s.reloadMTProtoLimits(cfg.MTProto)
 	if s.obs.deliv != nil {

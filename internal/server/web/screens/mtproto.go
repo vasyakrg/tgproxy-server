@@ -188,7 +188,7 @@ func mtLinkVM(title string, res api.MTProtoCreated, note string) MTLinkVM {
 		vm.Err = mtEndpointErr
 		return vm
 	}
-	vm.TG, vm.HTTPS, vm.QR = res.Links.TG, res.Links.HTTPS, api.QRSVG(res.Links.HTTPS)
+	vm.TG, vm.HTTPS, vm.Web, vm.QR = res.Links.TG, res.Links.HTTPS, res.Links.Web, api.QRSVG(res.Links.HTTPS)
 	return vm
 }
 
@@ -233,7 +233,7 @@ func (s *mtScreen) reveal(w http.ResponseWriter, r *http.Request, id int64) {
 		s.fail(w, r, err)
 		return
 	default:
-		vm.TG, vm.HTTPS, vm.QR = links.TG, links.HTTPS, api.QRSVG(links.HTTPS)
+		vm.TG, vm.HTTPS, vm.Web, vm.QR = links.TG, links.HTTPS, links.Web, api.QRSVG(links.HTTPS)
 	}
 	renderFragment(w, r, http.StatusOK, MTLinkPanel(vm)) //nolint:contextcheck // templ-компонент получает ctx в Render
 }

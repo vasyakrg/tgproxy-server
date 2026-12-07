@@ -45,6 +45,7 @@ type MTProtoSecretJSON struct {
 type mtLinkJSON struct {
 	TG    string `json:"tg"`
 	HTTPS string `json:"https"`
+	Web   string `json:"web,omitempty"`
 	QRSVG string `json:"qr_svg,omitempty"`
 }
 
@@ -154,7 +155,7 @@ func (a *MTProtoAPI) created(c MTProtoCreated) mtResponse {
 }
 
 func linkJSON(l MTProtoLinks) *mtLinkJSON {
-	return &mtLinkJSON{TG: l.TG, HTTPS: l.HTTPS, QRSVG: qrSVG(l.HTTPS)}
+	return &mtLinkJSON{TG: l.TG, HTTPS: l.HTTPS, Web: l.Web, QRSVG: qrSVG(l.HTTPS)}
 }
 
 func (a *MTProtoAPI) create(w http.ResponseWriter, r *http.Request) {

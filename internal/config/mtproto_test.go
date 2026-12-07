@@ -60,7 +60,10 @@ func TestMTProtoServerDefaults(t *testing.T) {
 		Enabled: false, Listen: "shared", MaxConns: 20000, MaxConnsPerIP: 64, MaxPendingHandshakes: 1024,
 		HandshakeTimeout: 5 * time.Second, IdleTimeout: 5 * time.Minute, TimeSkew: 2 * time.Minute,
 		ReplayCache: 4 << 20,
-		AgentPool:   MTProtoAgentPool{MaxReverseConns: 16, MaxStreamsPerConn: 500, DialTimeout: 5 * time.Second},
+		WebProxy: MTProtoWebProxyConfig{
+			Carrier: "https", MaxSessions: 1024, MaxSessionsPerIP: 16, MaxSessionsPerSecret: 256, SessionsPerMinutePerIP: 30,
+		},
+		AgentPool: MTProtoAgentPool{MaxReverseConns: 16, MaxStreamsPerConn: 500, DialTimeout: 5 * time.Second},
 	}
 	if d != want {
 		t.Fatalf("defaults = %+v, want %+v", d, want)
@@ -130,6 +133,11 @@ func TestMTProtoServerValidation(t *testing.T) {
 		{"dedicated eq gateway", on + "  listen: ':8444'\n", "mtproto.listen"},
 		{"dedicated wildcard vs proxy port", on + "  listen: ':8080'\n", "mtproto.listen"},
 		{"dedicated same port other host ok", on + "  listen: '10.0.0.1:8080'\n", ""},
+		{"site_dir relative", on + "  site_dir: srv/site\n", "mtproto.site_dir"},
+		{"site_dir relative even if disabled", "mtproto:\n  site_dir: srv/site\n", "mtproto.site_dir"},
+		{"site_dir shared", on + "  site_dir: /srv/site\n", "mtproto.site_dir"},
+		{"site_dir dedicated ok", on + "  listen: '0.0.0.0:8443'\n  site_dir: /srv/site\n", ""},
+		{"site_dir disabled shared ok", "mtproto:\n  enabled: false\n  site_dir: /srv/site\n", ""},
 		{"public_port range", on + "  public_port: 70000\n", "mtproto.public_port"},
 		{"public_host with port", on + "  public_host: 'a.example.com:443'\n", "mtproto.public_host"},
 		{"public_host ok", on + "  public_host: a.example.com\n  public_port: 443\n", ""},

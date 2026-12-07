@@ -65,6 +65,8 @@ func resolvedTitle(t AlertType, agent string) string {
 		return "MTProto: снова есть агенты с поддержкой"
 	case MTProtoOverload:
 		return "MTProto: нагрузка в норме"
+	case MTProtoWebProxyThrottle:
+		return "WEB-прокси: квота полосы в норме"
 	default:
 		return "Восстановлено: " + string(t) + who
 	}

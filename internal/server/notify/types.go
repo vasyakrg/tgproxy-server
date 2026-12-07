@@ -30,6 +30,9 @@ const (
 	MTProtoDCUnreachable   AlertType = "mtproto_dc_unreachable"
 	MTProtoNoCapableAgents AlertType = "mtproto_no_capable_agents"
 	MTProtoOverload        AlertType = "mtproto_overload"
+	// MTProtoWebProxyThrottle — квота полосы секрета WEB-прокси упирается в
+	// предел дольше defaultWebProxyThrottleFor.
+	MTProtoWebProxyThrottle AlertType = "mtproto_webproxy_throttle"
 )
 
 // Severity — важность алерта.

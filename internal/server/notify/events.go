@@ -42,6 +42,7 @@ func Catalog() []EventInfo {
 		{AgentEnrolled, "Агент подключён", "Новый агент за NAT завершил подключение", SeverityInfo},
 		{RolloutFailed, "Раскатка обновления остановлена", "Обновление агента не прошло проверку, остальные агенты не тронуты", SeverityCritical},
 		{IPAutoBan, "Автобан IP", "Встроенный fail2ban заблокировал адреса за серию отказов доступа (одно сообщение на пачку)", SeverityWarning},
+		{MTProtoWebProxyThrottle, "WEB-прокси: квота полосы на пределе", "Квота полосы секрета задерживает DATA дольше 3 минут подряд", SeverityWarning},
 	}
 }
 

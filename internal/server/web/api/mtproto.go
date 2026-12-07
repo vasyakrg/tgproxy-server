@@ -17,6 +17,7 @@ import (
 
 	"github.com/vasyakrg/tgproxy-server/internal/config"
 	"github.com/vasyakrg/tgproxy-server/internal/mtproto/link"
+	"github.com/vasyakrg/tgproxy-server/internal/mtproto/webproxy"
 	"github.com/vasyakrg/tgproxy-server/internal/store"
 )
 
@@ -90,7 +91,11 @@ type MTProtoService struct {
 	endpoint func() MTProtoEndpoint
 	log      *slog.Logger
 	now      func() time.Time
+	webProxy bool
 }
+
+// SetWebProxy включает WEB-ссылку в ответах (bridge-страница на fronting_domain).
+func (s *MTProtoService) SetWebProxy(on bool) { s.webProxy = on }
 
 // NewMTProtoService создаёт сервис; endpoint, log и now могут быть nil (endpoint nil — ссылки недоступны).
 func NewMTProtoService(secrets store.MTProtoSecretRepo, audit store.AuditRepo, sealer Sealer, endpoint func() MTProtoEndpoint, log *slog.Logger, now func() time.Time) *MTProtoService {
@@ -125,7 +130,7 @@ type MTProtoUpdateInput struct {
 }
 
 // MTProtoLinks — ссылки подключения.
-type MTProtoLinks struct{ TG, HTTPS string }
+type MTProtoLinks struct{ TG, HTTPS, Web string }
 
 // MTProtoCreated — результат создания/ротации. Links непусты только здесь (и в Reveal).
 type MTProtoCreated struct {
@@ -155,7 +160,13 @@ func (s *MTProtoService) links(key [mtKeyLen]byte) (MTProtoLinks, error) {
 		return MTProtoLinks{}, ErrMTProtoEndpoint
 	}
 	tg, https := link.Build(ep.Host, ep.Port, key, ep.Domain)
-	return MTProtoLinks{TG: tg, HTTPS: https}, nil
+	out := MTProtoLinks{TG: tg, HTTPS: https}
+	if s.webProxy {
+		// capability выводится из байтов секрета FakeTLS (ee || ключ || домен).
+		secret := webproxy.FakeTLSSecret(key, ep.Domain)
+		out.Web = webproxy.BridgeURL(ep.Domain, webproxy.Capability(secret, ep.Domain))
+	}
+	return out, nil
 }
 
 func checkMTName(name string) FieldErrors {
