@@ -135,7 +135,7 @@ func TestMTProtoServerValidation(t *testing.T) {
 		{"dedicated same port other host ok", on + "  listen: '10.0.0.1:8080'\n", ""},
 		{"site_dir relative", on + "  site_dir: srv/site\n", "mtproto.site_dir"},
 		{"site_dir relative even if disabled", "mtproto:\n  site_dir: srv/site\n", "mtproto.site_dir"},
-		{"site_dir shared", on + "  site_dir: /srv/site\n", "mtproto.site_dir"},
+		{"site_dir shared ok", on + "  site_dir: /srv/site\n", ""},
 		{"site_dir dedicated ok", on + "  listen: '0.0.0.0:8443'\n  site_dir: /srv/site\n", ""},
 		{"site_dir disabled shared ok", "mtproto:\n  enabled: false\n  site_dir: /srv/site\n", ""},
 		{"public_port range", on + "  public_port: 70000\n", "mtproto.public_port"},

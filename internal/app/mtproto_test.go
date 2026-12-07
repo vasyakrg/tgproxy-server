@@ -209,6 +209,26 @@ func TestMTProtoDedicatedServesSite(t *testing.T) {
 	}
 }
 
+// shared + mtproto.site_dir: fronting-домен в браузере отдаёт сайт-прикрытие, а
+// пути Bot API на том же листенере по-прежнему уходят в обработчик Bot API.
+func TestMTProtoSharedServesSite(t *testing.T) {
+	cfg := mtprotoServerConfig(t, "ing.test", config.MTProtoListenShared)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>cover</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.MTProto.SiteDir = dir
+	proxy, _ := runMTProtoServerWith(t, cfg)
+	body, code := tlsGetBody(t, proxy, "/")
+	if code != http.StatusOK || !strings.Contains(body, "cover") {
+		t.Fatalf("сайт на shared-листенере: code=%d body=%q", code, body)
+	}
+	body, code = tlsGetBody(t, proxy, "/bot123456:abc/getMe")
+	if strings.Contains(body, "cover") {
+		t.Fatalf("путь Bot API ушёл в сайт (code=%d): %q", code, body)
+	}
+}
+
 // Каталог сайта проверяется при старте: сервер не поднимается с «сайтом»,
 // который отдаёт 404 на главной.
 func TestMTProtoSiteDirInvalid(t *testing.T) {

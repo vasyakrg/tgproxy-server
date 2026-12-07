@@ -206,7 +206,7 @@ type Observer interface { // события mtg → метрики и журна
 
 **SHOULD**
 - Рекомендованный прод: dedicated `listen` на отдельном IP (блокировка IP MTProto-прокси не задевает Bot API).
-- `site_dir` — статический сайт-прикрытие на fallthrough dedicated-листенера: активный зонд, доведший TLS-рукопожатие до конца, видит обычный HTTPS-сайт, а не 404. Домен и сертификат те же, что у FakeTLS-входа. Каталог читается на каждый запрос (правка файлов — без рестарта), листинг каталогов и скрытые файлы (сегмент пути с точки, кроме стандартного `.well-known/`) не отдаются, методы — только `GET`/`HEAD`.
+- `site_dir` — статический сайт-прикрытие на входе: активный зонд, доведший TLS-рукопожатие до конца, видит обычный HTTPS-сайт, а не 404. На dedicated-листенере это его fallthrough; на shared-листенере сайт отдаётся обработчиком Bot API для всех путей, которые не разбираются как путь Bot API (см. §10). Домен и сертификат те же, что у FakeTLS-входа. Каталог читается на каждый запрос (правка файлов — без рестарта), листинг каталогов и скрытые файлы (сегмент пути с точки, кроме стандартного `.well-known/`) не отдаются, методы — только `GET`/`HEAD`.
 - NTP на сервере (chrony/systemd-timesyncd); при старте сервер пишет в лог предупреждение о необходимости синхронизации времени (окно `time_skew`, по умолчанию 2 мин). Проверки `timedatectl` и отдельной метрики нет.
 - Лимит соединений на секрет (`max_conns`) и опц. CIDR секрета для «своих» групп пользователей.
 - Ротация секрета с `grace_until` (дефолт 0 — старый перестаёт работать сразу; максимум 720h). Старый секрет переименовывается в `<имя>~<id>`, новый наследует имя, CIDR, `max_conns` и `enabled`.
@@ -230,7 +230,7 @@ mtproto:
   public_host: ""              # хост в ссылке; пусто — хост server.public_base_url
   public_port: 0               # 0 — порт листенера (shared — listen.proxy, dedicated — mtproto.listen)
   fronting_domain: ""          # обязателен при enabled; = домен входного сертификата
-  site_dir: ""                 # статический сайт на fallthrough dedicated-листенера (абсолютный путь); пусто — 404
+  site_dir: ""                 # статический сайт-прикрытие (абсолютный путь); пусто — 404 (shared: только не-Bot-API пути)
   max_conns: 20000
   max_conns_per_ip: 64
   max_pending_handshakes: 1024
@@ -263,7 +263,7 @@ mtproto:
   reverse_conns_max: 16        # >= reverse_conns_min
 ```
 
-Правила: `enabled`/`listen`/`fronting_domain`/`site_dir`/`web_proxy.*` — только рестарт (при SIGHUP предупреждение «require restart, not applied»). `site_dir` — только для dedicated `listen` (fallthrough shared-листенера занят обработчиком Bot API), путь обязан быть абсолютным, а каталог — существовать и содержать `index.html`; иначе сервер не стартует (`app: mtproto site: …`). Относительный путь отвергается валидацией всегда, даже при `enabled: false`: у systemd без `WorkingDirectory` он означал бы `/`. `web_proxy.enabled` требует dedicated `listen` (fallthrough shared-листенера — обработчик Bot API) и включённого `mtproto.enabled`: релею нужен локальный mux; `carrier` вне `https|https-lanes|websocket|websocket-lanes` отвергается. По SIGHUP сервер применяет лимиты входа mux: `max_conns`, `max_conns_per_ip`, `max_pending_handshakes`, `handshake_timeout` (живые соединения не рвутся) и перепроверяет fd-бюджет; `public_host`/`public_port` подхватываются при следующей выдаче ссылки. Остальное (`idle_timeout`, `time_skew`, `replay_cache`, `agent_pool.*`) читается при старте — нужен рестарт. Серверных ключей `dc_probe_interval` и `agent_pool.reverse_conns` нет (они были зарезервированы в дизайне, но ничего не делали): период проб и границы пула — свойства агента (`agent.yaml`), а размер пула растёт по запросу сервера в пределах `max_reverse_conns`. Конфиг со старыми ключами не запустится: `mtproto.dc_probe_interval: unknown field` — удалите ключ. Агент по SIGHUP применяет `max_streams`, `dial/idle/dc_idle/max_duration`, `ipv6`, `dc_probe_interval`. Таблицу DC через YAML не подменить; для тестов — неэкспортируемый оверрайд, как `OverrideTelegramAPIURL` (`internal/config/defaults.go:123`). Валидация — `internal/config/validate.go` (`ValidateServer`, `ValidateAgent`): `fronting_domain` — FQDN из ≥2 меток без порта, wildcard и IP; `listen=shared` требует `tls.mode ≠ off`; dedicated `listen` не совпадает (один порт и совпадающий или wildcard-хост) с `listen.proxy/admin/metrics/agent_gateway`; `time_skew` ∈ [30s, 10m]; `replay_cache` ∈ [1MiB, 256MiB]; `enabled: true` требует `fronting_domain` и `pki.kek_file`; агент: `reverse_conns_max >= reverse_conns_min >= 1`, `idle_timeout <= max_duration`. Env-переменных/YAML для подмены таблицы DC нет.
+Правила: `enabled`/`listen`/`fronting_domain`/`site_dir`/`web_proxy.*` — только рестарт (при SIGHUP предупреждение «require restart, not applied»). `site_dir` работает в обоих режимах `listen`, путь обязан быть абсолютным, а каталог — существовать и содержать `index.html`; иначе сервер не стартует (`app: mtproto site: …`). На shared-листенере сайт обслуживает обработчик Bot API: запрос, путь которого разбирается `tgapi.ParsePath` (то есть `[/k/<key>]/bot<token>/…` и `[/k/<key>]/file/bot<token>/…`), уходит в Bot API, всё остальное — сначала bridge-странице WEB-прокси (если включён), затем сайту; без `site_dir` и `web_proxy` поведение прежнее (404 обработчика Bot API). Относительный путь отвергается валидацией всегда, даже при `enabled: false`: у systemd без `WorkingDirectory` он означал бы `/`. `web_proxy.enabled` требует включённого `mtproto.enabled` (релею нужен локальный mux) и работает в обоих режимах `listen`; `carrier` вне `https|https-lanes|websocket|websocket-lanes` отвергается. По SIGHUP сервер применяет лимиты входа mux: `max_conns`, `max_conns_per_ip`, `max_pending_handshakes`, `handshake_timeout` (живые соединения не рвутся) и перепроверяет fd-бюджет; `public_host`/`public_port` подхватываются при следующей выдаче ссылки. Остальное (`idle_timeout`, `time_skew`, `replay_cache`, `agent_pool.*`) читается при старте — нужен рестарт. Серверных ключей `dc_probe_interval` и `agent_pool.reverse_conns` нет (они были зарезервированы в дизайне, но ничего не делали): период проб и границы пула — свойства агента (`agent.yaml`), а размер пула растёт по запросу сервера в пределах `max_reverse_conns`. Конфиг со старыми ключами не запустится: `mtproto.dc_probe_interval: unknown field` — удалите ключ. Агент по SIGHUP применяет `max_streams`, `dial/idle/dc_idle/max_duration`, `ipv6`, `dc_probe_interval`. Таблицу DC через YAML не подменить; для тестов — неэкспортируемый оверрайд, как `OverrideTelegramAPIURL` (`internal/config/defaults.go:123`). Валидация — `internal/config/validate.go` (`ValidateServer`, `ValidateAgent`): `fronting_domain` — FQDN из ≥2 меток без порта, wildcard и IP; `listen=shared` требует `tls.mode ≠ off`; dedicated `listen` не совпадает (один порт и совпадающий или wildcard-хост) с `listen.proxy/admin/metrics/agent_gateway`; `time_skew` ∈ [30s, 10m]; `replay_cache` ∈ [1MiB, 256MiB]; `enabled: true` требует `fronting_domain` и `pki.kek_file`; агент: `reverse_conns_max >= reverse_conns_min >= 1`, `idle_timeout <= max_duration`. Env-переменных/YAML для подмены таблицы DC нет.
 
 ## 11. Хранилище
 
@@ -591,7 +591,7 @@ Bootstrap-токен живёт 2 минуты; если секрет отозв
 
 ### Сайт-прикрытие
 
-Fallthrough dedicated-листенера без `site_dir` — заглушка 404. Активный зонд,
+Вход без `site_dir` отвечает заглушкой 404 (на shared-листенере — 404 обработчика Bot API). Активный зонд,
 доведший TLS-рукопожатие до конца, видит её и делает вывод «домен пустой»,
 поэтому для прода сайт нужен: пакет кладёт шаблон блога в
 `/usr/share/tgproxy/site` (index, посты, `style.css`, `robots.txt`,
@@ -606,6 +606,12 @@ mtproto:
 правка подхватывается без рестарта); листинг каталогов и скрытые файлы не
 отдаются, кроме `.well-known/`. Bridge-страница обслуживается раньше сайта, так
 что `/?bridge=…` не перекрывается статикой.
+
+На shared-листенере сайт живёт на том же порту, что Bot API: боты ходят по
+путям `/bot<token>/…`, браузер — на `/`, и первый уходит в Bot API, второй в
+сайт. Поэтому переезд на dedicated не обязателен, чтобы показать сайт на
+fronting-домене; dedicated по-прежнему рекомендуемый прод (блокировка IP
+MTProto не задевает ботов).
 
 ### Проверка
 

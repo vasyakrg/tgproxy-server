@@ -302,9 +302,6 @@ func (v *validator) mtproto(c *ServerConfig) {
 		}
 	}
 	if m.WebProxy.Enabled {
-		if m.Shared() {
-			v.add("mtproto.web_proxy.enabled", "requires dedicated listen (host:port): fallthrough shared-листенера — обработчик Bot API")
-		}
 		if !m.Enabled {
 			v.add("mtproto.web_proxy.enabled", "requires mtproto.enabled: релею нужен локальный mux")
 		}
@@ -317,9 +314,6 @@ func (v *validator) mtproto(c *ServerConfig) {
 	}
 	if c.PKI.KEKFile == "" {
 		v.add("pki.kek_file", "required when mtproto.enabled (MTProto secrets are encrypted with the KEK)")
-	}
-	if m.SiteDir != "" && m.Shared() {
-		v.add("mtproto.site_dir", "requires dedicated listen (host:port): fallthrough shared-листенера — обработчик Bot API")
 	}
 	switch {
 	case m.Shared():

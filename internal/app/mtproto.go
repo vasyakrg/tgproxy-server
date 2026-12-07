@@ -30,6 +30,7 @@ import (
 	"github.com/vasyakrg/tgproxy-server/internal/server/site"
 	"github.com/vasyakrg/tgproxy-server/internal/server/web/api"
 	"github.com/vasyakrg/tgproxy-server/internal/store"
+	"github.com/vasyakrg/tgproxy-server/internal/tgapi"
 )
 
 const mtprotoResyncInterval = 5 * time.Second
@@ -53,6 +54,9 @@ type mtprotoState struct {
 	listener string            // метка tgp_mtproto_client_conns: shared|dedicated
 	site     http.Handler      // fallthrough dedicated-листенера: сайт-прикрытие или заглушка 404
 	web      *webproxy.Handler // WEB-прокси: bridge-страница и API переноса
+	// sharedSite — shared-листенер тоже отдаёт сайт-прикрытие и bridge-страницу:
+	// запросы не по путям Bot API уходят в site, а не в 404 обработчика Bot API.
+	sharedSite bool
 }
 
 // Route реализует mux.Router: до создания Manager MTProto недоступен (fallthrough).
@@ -225,6 +229,11 @@ func (s *Server) wireMTProto(cfg *config.ServerConfig) error {
 		return err
 	}
 	m.site = siteH
+	m.sharedSite = cfg.MTProto.Shared() && (cfg.MTProto.SiteDir != "" || m.web != nil)
+	if m.sharedSite {
+		s.logger.Info("mtproto: shared-листенер отдаёт сайт-прикрытие на fronting-домене",
+			"site_dir", cfg.MTProto.SiteDir, "web_proxy", m.web != nil)
+	}
 	m.names = &secretNames{repo: s.st.MTProtoSecrets()}
 	m.mobs = mtproto.NewMetricsObserver(s.obs.m, m.names)
 	m.journal = mtproto.NewJournal(s.st.MTProtoSessions(), s.logger)
@@ -441,6 +450,32 @@ func mtprotoSite(mc config.MTProtoConfig, logger *slog.Logger, web *webproxy.Han
 	}
 	logger.Info("mtproto: WEB-прокси включён", "carrier", mc.WebProxy.EffectiveCarrier())
 	return siteWithBridge{web: web, fallback: fallback}, nil
+}
+
+// sharedSiteFallthrough — shared-листенер: запрос по пути Bot API уходит в
+// обработчик Bot API, всё остальное — сайту-прикрытию и bridge-странице WEB-прокси.
+// Так fronting-домен в браузере показывает сайт, а не 404, и при этом боты на том
+// же домене продолжают работать: их пути разбирает tgapi.ParsePath.
+type sharedSiteFallthrough struct {
+	botapi http.Handler
+	site   http.Handler
+}
+
+func (h sharedSiteFallthrough) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, err := tgapi.ParsePath(r.URL.EscapedPath()); err == nil {
+		h.botapi.ServeHTTP(w, r)
+		return
+	}
+	h.site.ServeHTTP(w, r)
+}
+
+// proxyWithMTProtoSite оборачивает обработчик Bot API сайтом-прикрытием, когда
+// mtproto работает на shared-листенере и включены site_dir или web_proxy.
+func (s *Server) proxyWithMTProtoSite(h http.Handler) http.Handler {
+	if s.mt == nil || !s.mt.sharedSite {
+		return h
+	}
+	return sharedSiteFallthrough{botapi: h, site: s.mt.site}
 }
 
 // siteWithBridge отдаёт bridge-страницу и API WEB-прокси, а прочее — сайту.

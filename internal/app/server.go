@@ -368,7 +368,7 @@ func (s *Server) Serve(ctx context.Context, proxyLn, adminLn net.Listener) error
 		}
 	}
 	srvs := []*http.Server{
-		newHTTPServer(s.proxyHandler(), s.ingTLS, s.logger),
+		newHTTPServer(s.proxyWithMTProtoSite(s.proxyHandler()), s.ingTLS, s.logger),
 		newHTTPServer(s.adminHandler(), s.ingTLS, s.logger),
 	}
 	lns := []net.Listener{proxyLn, adminLn}

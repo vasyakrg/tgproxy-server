@@ -51,7 +51,7 @@ mtproto:
     enabled: true
 `, false, "web_proxy.enabled"},
 		{"неизвестный carrier", webProxyBase + "  web_proxy:\n    carrier: quic\n", false, "web_proxy.carrier"},
-		{"shared", `
+		{"shared ok", `
 listen:
   proxy: "127.0.0.1:8080"
   metrics: "127.0.0.1:9090"
@@ -67,7 +67,7 @@ mtproto:
   fronting_domain: tgproxy.example.com
   web_proxy:
     enabled: true
-`, false, "web_proxy.enabled"},
+`, true, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
