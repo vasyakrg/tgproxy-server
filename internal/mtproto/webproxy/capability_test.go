@@ -59,7 +59,22 @@ func TestCapabilityShape(t *testing.T) {
 }
 
 func TestBridgeURL(t *testing.T) {
-	if got := BridgeURL("proxy.example.com", "abc"); got != "https://proxy.example.com/?bridge=abc" {
-		t.Fatalf("BridgeURL=%q", got)
+	t.Parallel()
+	cases := []struct {
+		name string
+		port int
+		want string
+	}{
+		{"порт 443 опускается", 443, "https://proxy.example.com/?bridge=abc"},
+		{"порт не задан", 0, "https://proxy.example.com/?bridge=abc"},
+		{"нестандартный порт в адресе", 8443, "https://proxy.example.com:8443/?bridge=abc"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := BridgeURL("proxy.example.com", c.port, "abc"); got != c.want {
+				t.Fatalf("BridgeURL=%q, want %q", got, c.want)
+			}
+		})
 	}
 }

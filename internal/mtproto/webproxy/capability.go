@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"strconv"
 )
 
 // bridgeContext — замороженная метка разделения домена v1 (PROTOCOL.md).
@@ -22,8 +23,13 @@ func Capability(secret []byte, host string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// BridgeURL собирает адрес bridge-страницы.
-func BridgeURL(host, capability string) string {
+// BridgeURL собирает адрес bridge-страницы. port — порт входного
+// dedicated-листенера MTProto: 443 опускается, любой другой попадает в адрес,
+// иначе bridge-страница ушла бы на порт прокси Bot API.
+func BridgeURL(host string, port int, capability string) string {
+	if port > 0 && port != 443 {
+		host = host + ":" + strconv.Itoa(port)
+	}
 	return "https://" + host + "/?bridge=" + capability
 }
 

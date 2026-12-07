@@ -164,7 +164,7 @@ func (s *MTProtoService) links(key [mtKeyLen]byte) (MTProtoLinks, error) {
 	if s.webProxy {
 		// capability выводится из байтов секрета FakeTLS (ee || ключ || домен).
 		secret := webproxy.FakeTLSSecret(key, ep.Domain)
-		out.Web = webproxy.BridgeURL(ep.Domain, webproxy.Capability(secret, ep.Domain))
+		out.Web = webproxy.BridgeURL(ep.Domain, ep.Port, webproxy.Capability(secret, ep.Domain))
 	}
 	return out, nil
 }
