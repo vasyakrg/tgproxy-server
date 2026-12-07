@@ -56,6 +56,9 @@ var (
 type Options struct {
 	// Host — домен bridge-страницы (fronting_domain), он же origin API.
 	Host string
+	// Port — порт входного листенера: 443 в адресах страницы опускается,
+	// любой другой попадает в origin API и CSP wss://.
+	Port int
 	// Carrier — режим переноса: CarrierHTTPS или CarrierHTTPSLanes.
 	Carrier string
 	// FrontingAddr — адрес локального fronting-листенера mux.

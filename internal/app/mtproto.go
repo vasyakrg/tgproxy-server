@@ -28,6 +28,7 @@ import (
 	"github.com/vasyakrg/tgproxy-server/internal/server/balancer"
 	"github.com/vasyakrg/tgproxy-server/internal/server/notify"
 	"github.com/vasyakrg/tgproxy-server/internal/server/site"
+	"github.com/vasyakrg/tgproxy-server/internal/server/web/api"
 	"github.com/vasyakrg/tgproxy-server/internal/store"
 )
 
@@ -190,8 +191,10 @@ func (s *Server) wireMTProto(cfg *config.ServerConfig) error {
 		m.listener = "dedicated"
 	}
 	if cfg.MTProto.WebProxy.Enabled {
+		ep := api.ResolveMTProtoEndpoint(cfg.MTProto, cfg.Server.PublicBaseURL, cfg.Listen.Proxy)
 		web, werr := webproxy.New(webproxy.Options{
 			Host:    cfg.MTProto.FrontingDomain,
+			Port:    ep.Port,
 			Carrier: cfg.MTProto.WebProxy.EffectiveCarrier(),
 			FrontingAddr: func() (netip.AddrPort, bool) {
 				ml := m.mux.Load()

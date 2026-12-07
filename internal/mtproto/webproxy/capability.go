@@ -27,10 +27,15 @@ func Capability(secret []byte, host string) string {
 // dedicated-листенера MTProto: 443 опускается, любой другой попадает в адрес,
 // иначе bridge-страница ушла бы на порт прокси Bot API.
 func BridgeURL(host string, port int, capability string) string {
+	return "https://" + hostPort(host, port) + "/?bridge=" + capability
+}
+
+// hostPort — домен с портом, если порт задан и не 443.
+func hostPort(host string, port int) string {
 	if port > 0 && port != 443 {
-		host = host + ":" + strconv.Itoa(port)
+		return host + ":" + strconv.Itoa(port)
 	}
-	return "https://" + host + "/?bridge=" + capability
+	return host
 }
 
 // ValidCapability сообщает, что строка — канонический capability (43 символа

@@ -210,7 +210,7 @@ func (h *Handler) serveBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := renderPage(pageConfig{
-		Host:       h.opt.Host,
+		Host:       hostPort(h.opt.Host, h.opt.Port),
 		Carrier:    h.opt.Carrier,
 		Bootstrap:  bootstrap,
 		BatchBytes: CarrierBatchBytes,
