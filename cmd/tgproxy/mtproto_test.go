@@ -120,6 +120,32 @@ func TestMTProtoSecretCLI(t *testing.T) {
 	}
 }
 
+// web_proxy включён → CLI печатает WEB-ссылку bridge-страницы; выключен — не печатает.
+func TestMTProtoLinkPrintsWebBridge(t *testing.T) {
+	with := mtEnv(t, false)
+	// web_proxy включается в конфиге уже после подготовки окружения: команда читает файл при запуске.
+	b, err := os.ReadFile("dev/server.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Replace(string(b), "  fronting_domain: tg.example.com\n",
+		"  fronting_domain: tg.example.com\n  web_proxy:\n    enabled: true\n", 1)
+	if err := os.WriteFile("dev/server.yaml", []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, with("mtproto", "secret", "add", "--name", "web")...)
+	if err != nil {
+		t.Fatalf("add: %v %q", err, out)
+	}
+	if !strings.Contains(out, "WEB (bridge-страница): https://tg.example.com/?bridge=") {
+		t.Fatalf("нет WEB-ссылки: %q", out)
+	}
+	web := strings.TrimSpace(out)
+	if i := strings.Index(web, "?bridge="); i < 0 || len(web)-i-len("?bridge=") != 43 {
+		t.Fatalf("capability в WEB-ссылке не 43 символа base64url: %q", out)
+	}
+}
+
 func TestMTProtoSecretCLINoKEK(t *testing.T) {
 	with := mtEnv(t, true)
 	for _, a := range [][]string{

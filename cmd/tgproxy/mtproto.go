@@ -47,7 +47,10 @@ func mtService(cmd *cobra.Command, cfgPath string) (*api.MTProtoService, store.S
 		return nil, nil, fmt.Errorf("загрузка KEK: %w", err)
 	}
 	ep := api.ResolveMTProtoEndpoint(cfg.MTProto, cfg.Server.PublicBaseURL, cfg.Listen.Proxy)
-	return api.NewMTProtoService(st.MTProtoSecrets(), st.Audit(), kek, func() api.MTProtoEndpoint { return ep }, nil, nil), st, nil
+	svc := api.NewMTProtoService(st.MTProtoSecrets(), st.Audit(), kek, func() api.MTProtoEndpoint { return ep }, nil, nil)
+	// WEB-ссылку bridge-страницы CLI печатает только при включённом web_proxy.
+	svc.SetWebProxy(cfg.MTProto.WebProxy.Enabled)
+	return svc, st, nil
 }
 
 // mtResolve находит секрет по числовому id или имени (действующие приоритетнее отозванных).
