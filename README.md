@@ -123,6 +123,28 @@ mtproto:
 
 Секреты и ссылки — UI «MTProto» либо `tgproxy mtproto secret add|list|link|rotate|delete|purge` (`purge` — окончательное удаление отозванного секрета); проверка — `tgproxy mtproto probe`. Ограничения beta: нет ad-tag/спонсорского канала, ServerHello FakeTLS отличается по отпечатку от `crypto/tls`. Подготовка хостов (NTP, sysctl, фаервол), диагностика, ротация, переход на dedicated IP — [docs/operations.md](docs/operations.md) («MTProto»); дизайн — [docs/mtproto.md](docs/mtproto.md).
 
+### WEB-прокси (bridge-страница)
+
+Telegram добавил прокси типа **web**: клиент открывает страницу и держит соединение из браузера. tgproxy отдаёт такую страницу на `fronting_domain` и переносит потоки в тот же MTProto-фронт, поэтому ссылка `tg://proxy?…` и bridge-страница используют одни секреты.
+
+```yaml
+mtproto:
+  enabled: true
+  listen: "203.0.113.10:443"          # bridge-страница требует dedicated listen
+  fronting_domain: tgproxy.example.com
+  web_proxy:
+    enabled: true
+    carrier: https                    # https | https-lanes | websocket | websocket-lanes
+    max_sessions: 1024                # живых сессий процесса
+    max_sessions_per_ip: 16
+    max_sessions_per_secret: 256
+    session_rate_per_min: 30
+    secret_rate_bps: 0                # квота полосы секрета, байт/с (0 — без квоты)
+    secret_burst_bytes: 0             # запас квоты, байт (0 — секунда полосы)
+```
+
+Лимиты, режимы переноса, протокол bridge-страницы и проверка — [docs/mtproto.md](docs/mtproto.md) §18. При длительном исчерпании квоты полосы приходит алерт `mtproto_webproxy_throttle`.
+
 ## Метрики
 
 Префикс `tgp_`, `bot_id` в метках нет. `/metrics` на не-loopback адресе требует `metrics.bearer_file` (Bearer-токен, `openssl rand -hex 24 > файл`, права 0640 `root:tgproxy`). Метрики агентов сервер отдаёт федеративно: `/api/v1/agents/{id}/metrics`. Список — [docs/architecture.md](docs/architecture.md) §10 (MTProto — `tgp_mtproto_*`, [docs/mtproto.md](docs/mtproto.md) §13).

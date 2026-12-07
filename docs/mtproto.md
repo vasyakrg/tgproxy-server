@@ -1,6 +1,6 @@
 # tgproxy — MTProto-прокси для клиентов Telegram
 
-Статус: v1 (beta), сверено с реализацией (2026-10-27); исходный дизайн — итог консилиума architect / security / devops / api. Вариант A — на базе `github.com/9seconds/mtg/v2` (v2.3.0, MIT).
+Статус: v1 (beta), сверено с реализацией (2026-12-07; §18 — WEB-прокси); исходный дизайн — итог консилиума architect / security / devops / api. Вариант A — на базе `github.com/9seconds/mtg/v2` (v2.3.0, MIT).
 Краткая выжимка решений — `docs/architecture.md` §15; план реализации — `docs/plan-mtproto.md`. Расхождение плана и этого документа = ошибка плана. Эксплуатация — `docs/operations.md` (раздел «MTProto»).
 
 ## 1. Цели и не-цели

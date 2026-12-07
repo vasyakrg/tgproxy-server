@@ -191,6 +191,24 @@
 
 ---
 
+## M14 — WEB-прокси Telegram (bridge-страница) · объём **L**
+
+Цель: сервер обслуживает прокси типа `web` — отдаёт bridge-страницу на `fronting_domain` и переносит её потоки в тот же MTProto-фронт. Дизайн — `docs/mtproto.md` §18.
+
+- [x] **M14-T1 · Сайт-прикрытие и bridge-страница** (S-mtproto + S-web)
+  - Файлы: `internal/server/site` (статика на fallthrough dedicated-листенера), `internal/mtproto/webproxy` (`page.go`, `token.go`, `handler.go` — сессия, `/api/v1/session|up|down`), `internal/app/mtproto_web.go`, конфиг `mtproto.site_dir` и `mtproto.web_proxy`.
+  - Тесты: сайт отдаётся только на dedicated-листенере; `site_dir` обязан быть абсолютным и содержать `index.html`; обход каталога отвергается; bridge-страница требует валидную capability-ссылку.
+- [x] **M14-T2 · Лимиты и метрики** (S-mtproto + S-obs)
+  - `max_sessions`, `max_sessions_per_ip`, `max_sessions_per_secret`, `session_rate_per_min`; `tgp_webproxy_*` в `/metrics` (сессии, отказы по причинам, байты, длительность, WebSocket-каналы, шейпинг).
+- [x] **M14-T3 · WebSocket-режимы переноса** (S-mtproto)
+  - `carrier: websocket|websocket-lanes`, подпротоколы `tproxy-v1|tproxy-lane-v1`, `ws.go`/`ws_session.go`, JS на странице.
+- [x] **M14-T4 · Квота полосы на секрет** (S-mtproto)
+  - `secret_rate_bps`/`secret_burst_bytes` — общий token bucket на секрет для in+out; `tgp_webproxy_throttle_total`, `tgp_webproxy_bytes_total`.
+- [x] **M14-T5 · Алерт `mtproto_webproxy_throttle`** (S-obs)
+  - Тревога после 3 минут отложенных DATA подряд, отбой через 5 минут без них; тип в каталоге уведомлений.
+
+**Срез M14:** bridge-страница и `dev/site` работают на dev-стенде, WebSocket-режимы и квота покрыты юнит-тестами; живая проверка клиентом Telegram — на прод-стенде при `mtproto.web_proxy.enabled`.
+
 ## Зависимости и параллельность
 
 | Задача | Зависит от | Скоуп | Параллельно с |
