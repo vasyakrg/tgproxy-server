@@ -442,7 +442,7 @@ func mtprotoSite(mc config.MTProtoConfig, logger *slog.Logger, web *webproxy.Han
 		if err != nil {
 			return nil, fmt.Errorf("app: mtproto site: %w", err)
 		}
-		logger.Info("mtproto: fallthrough dedicated-листенера отдаёт сайт-прикрытие", "dir", mc.SiteDir)
+		logger.Info("mtproto: включён сайт-прикрытие", "dir", mc.SiteDir)
 		fallback = st
 	}
 	if web == nil {

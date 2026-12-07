@@ -107,10 +107,10 @@ geoip:
 #   # public_host: tg.example.com # хост в ссылке; пусто — хост server.public_base_url
 #   # public_port: 0              # порт в ссылке; 0 — порт листенера
 #   fronting_domain: ""           # обязателен при enabled: домен ВХОДНОГО сертификата (tls.*)
-#   site_dir: /srv/tgproxy/site   # сайт-прикрытие на fallthrough dedicated-листенера (каталог обязан
-#                                 # существовать и содержать index.html; только при listen: host:port)
+#   site_dir: /srv/tgproxy/site   # сайт-прикрытие (каталог обязан существовать и содержать index.html);
+#                                 # на shared-листенере отдаётся для всех путей, кроме путей Bot API
 #   web_proxy:                    # WEB-прокси: bridge-страница на fronting_domain (docs/mtproto.md §18)
-#     enabled: false              # только при listen: host:port и mtproto.enabled
+#     enabled: false              # требует mtproto.enabled; работает в обоих режимах listen
 #     carrier: https             # https | https-lanes | websocket | websocket-lanes
 #     max_sessions: 1024         # живых bridge-сессий процесса
 #     max_sessions_per_ip: 16    # сессий с одного адреса (0 — без лимита)

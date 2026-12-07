@@ -86,8 +86,15 @@ func printLinks(cmd *cobra.Command, l api.MTProtoLinks, linkErr error) error {
 		_, err := fmt.Fprintf(w, "ссылка недоступна: %v (задайте mtproto.public_host и mtproto.fronting_domain)\n", linkErr)
 		return err
 	}
-	_, err := fmt.Fprintf(w, "%s\n%s\n", l.TG, l.HTTPS)
-	return err
+	if _, err := fmt.Fprintf(w, "%s\n%s\n", l.TG, l.HTTPS); err != nil {
+		return err
+	}
+	if l.Web != "" {
+		// WEB-прокси: тот же секрет через bridge-страницу (docs/mtproto.md §18).
+		_, err := fmt.Fprintf(w, "WEB (bridge-страница): %s\n", l.Web)
+		return err
+	}
+	return nil
 }
 
 func newMTSecretAddCmd() *cobra.Command {
