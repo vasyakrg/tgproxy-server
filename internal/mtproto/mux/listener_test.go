@@ -233,6 +233,27 @@ func TestPerIPLimitCountsActiveMTProto(t *testing.T) {
 	eventually(t, func() bool { return rc.rejectCount(ReasonConnLimit) == 1 })
 }
 
+// Общий Limiter: соединение на первом порту занимает слот, второй порт его
+// видит и отказывает — max_conns не умножается на число портов.
+func TestSharedLimiterAcrossListeners(t *testing.T) {
+	lim := NewLimiter(1, 10, 10)
+	block := make(chan struct{})
+	defer close(block)
+	router, route := routeWith(func(int, net.Conn) { <-block })
+	l1 := startMux(t, router, Hooks{}, Options{Limiter: lim})
+	c1 := dial(t, l1)
+	_, _ = c1.Write(helloFor(testKey, testDomain, time.Now()))
+	<-route.called // соединение в Serve и держит общий слот
+
+	router2, _ := routeWith(nil)
+	rc2 := newRec()
+	l2 := startMux(t, router2, rc2.hooks(), Options{Limiter: lim})
+	c2 := dial(t, l2)
+	expectClosed(t, c2)
+	eventually(t, func() bool { return rc2.rejectCount(ReasonConnLimit) == 1 })
+	_ = c1.Close()
+}
+
 func TestGlobalAndPendingLimits(t *testing.T) {
 	for name, opts := range map[string]Options{
 		"global":  {MaxConns: 1, MaxConnsPerIP: 10, MaxPendingHandshakes: 10, HandshakeTimeout: time.Minute},

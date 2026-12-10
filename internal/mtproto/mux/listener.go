@@ -61,19 +61,23 @@ type Options struct {
 	MaxConnsPerIP        int           // на IP, включая активные MTProto (64)
 	MaxPendingHandshakes int           // незавершённые рукопожатия (1024)
 	HandshakeTimeout     time.Duration // чтение первой записи (10s)
-	Now                  func() time.Time
-	Logger               *slog.Logger
+	// Limiter — общий лимитер нескольких листенеров (несколько портов MTProto);
+	// nil — у листенера свой. New использует его как есть, SetOptions применяет
+	// к нему MaxConns/MaxConnsPerIP/MaxPendingHandshakes.
+	Limiter *Limiter
+	Now     func() time.Time
+	Logger  *slog.Logger
 }
 
 func (o *Options) setDefaults() {
 	if o.MaxConns <= 0 {
-		o.MaxConns = 20000
+		o.MaxConns = defaultMaxConns
 	}
 	if o.MaxConnsPerIP <= 0 {
-		o.MaxConnsPerIP = 64
+		o.MaxConnsPerIP = defaultMaxConnsPerIP
 	}
 	if o.MaxPendingHandshakes <= 0 {
-		o.MaxPendingHandshakes = 1024
+		o.MaxPendingHandshakes = defaultMaxPendingHandshakes
 	}
 	if o.HandshakeTimeout <= 0 {
 		o.HandshakeTimeout = 10 * time.Second
@@ -117,9 +121,13 @@ func New(inner net.Listener, router Router, hooks Hooks, opts Options) (*Listene
 	if err != nil {
 		return nil, fmt.Errorf("mux: fronting-листенер: %w", err)
 	}
+	lim := newLimits(opts.MaxConns, opts.MaxConnsPerIP, opts.MaxPendingHandshakes)
+	if opts.Limiter != nil {
+		lim = opts.Limiter.lim
+	}
 	l := &Listener{
 		inner: inner, front: front, router: router, hooks: hooks,
-		lim:    newLimits(opts.MaxConns, opts.MaxConnsPerIP, opts.MaxPendingHandshakes),
+		lim:    lim,
 		out:    make(chan net.Conn),
 		done:   make(chan struct{}),
 		failed: make(chan struct{}),
@@ -137,6 +145,10 @@ func New(inner net.Listener, router Router, hooks Hooks, opts Options) (*Listene
 func (l *Listener) SetOptions(opts Options) {
 	opts.setDefaults()
 	l.opts.Store(&opts)
+	if opts.Limiter != nil {
+		opts.Limiter.Set(opts.MaxConns, opts.MaxConnsPerIP, opts.MaxPendingHandshakes)
+		return
+	}
 	l.lim.set(opts.MaxConns, opts.MaxConnsPerIP, opts.MaxPendingHandshakes)
 }
 

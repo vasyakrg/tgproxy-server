@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestMTProtoServerDefaults(t *testing.T) {
 		},
 		AgentPool: MTProtoAgentPool{MaxReverseConns: 16, MaxStreamsPerConn: 500, DialTimeout: 5 * time.Second},
 	}
-	if d != want {
+	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("defaults = %+v, want %+v", d, want)
 	}
 	// Выключенный MTProto не требует ничего: дефолтный конфиг валиден.
@@ -79,7 +80,7 @@ func TestMTProtoAgentDefaults(t *testing.T) {
 	want := AgentMTProtoConfig{Enabled: true, MaxStreams: 10000, DialTimeout: 5 * time.Second,
 		IdleTimeout: 5 * time.Minute, MaxDuration: 24 * time.Hour, DCIdleTimeout: 90 * time.Second,
 		DCProbeInterval: 30 * time.Second, ReverseConnsMin: 2, ReverseConnsMax: 16}
-	if d != want {
+	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("defaults = %+v, want %+v", d, want)
 	}
 }
@@ -89,12 +90,12 @@ func TestMTProtoDocExampleValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("doc example server: %v", err)
 	}
-	if c.MTProto != func() MTProtoConfig {
+	if !reflect.DeepEqual(c.MTProto, func() MTProtoConfig {
 		m := DefaultServer().MTProto
 		m.Enabled = true
 		m.FrontingDomain = "tg.example.com"
 		return m
-	}() {
+	}()) {
 		t.Fatalf("unexpected parsed config: %+v", c.MTProto)
 	}
 	a, err := parseAgent(t, baseAgent+docExampleAgent)
@@ -133,6 +134,16 @@ func TestMTProtoServerValidation(t *testing.T) {
 		{"dedicated eq gateway", on + "  listen: ':8444'\n", "mtproto.listen"},
 		{"dedicated wildcard vs proxy port", on + "  listen: ':8080'\n", "mtproto.listen"},
 		{"dedicated same port other host ok", on + "  listen: '10.0.0.1:8080'\n", ""},
+		{"extra_listen ok", on + "  extra_listen: ['0.0.0.0:1945']\n", ""},
+		{"extra_listen multiple ok", on + "  extra_listen: ['10.0.0.1:1945', '10.0.0.2:1945']\n", ""},
+		{"extra_listen bad addr", on + "  extra_listen: [nonsense]\n", "mtproto.extra_listen[0]"},
+		{"extra_listen eq proxy", on + "  extra_listen: ['127.0.0.1:8080']\n", "mtproto.extra_listen[0]"},
+		{"extra_listen eq admin", on + "  extra_listen: ['127.0.0.1:8090']\n", "mtproto.extra_listen[0]"},
+		{"extra_listen wildcard vs proxy port", on + "  extra_listen: [':8080']\n", "mtproto.extra_listen[0]"},
+		{"extra_listen eq dedicated", on + "  listen: '0.0.0.0:443'\n  extra_listen: ['0.0.0.0:443']\n", "mtproto.extra_listen[0]"},
+		{"extra_listen duplicate", on + "  extra_listen: ['0.0.0.0:1945', '0.0.0.0:1945']\n", "mtproto.extra_listen[1]"},
+		{"extra_listen same port other host ok", on + "  extra_listen: ['10.0.0.1:8080']\n", ""},
+		{"extra_listen bad even if disabled", "mtproto:\n  extra_listen: [nonsense]\n", "mtproto.extra_listen[0]"},
 		{"site_dir relative", on + "  site_dir: srv/site\n", "mtproto.site_dir"},
 		{"site_dir relative even if disabled", "mtproto:\n  site_dir: srv/site\n", "mtproto.site_dir"},
 		{"site_dir shared ok", on + "  site_dir: /srv/site\n", ""},
@@ -204,6 +215,10 @@ func TestMTProtoSharedRequiresTLS(t *testing.T) {
 	if err := ValidateServer(c); err != nil {
 		t.Fatalf("dedicated with tls off: %v", err)
 	}
+	// дополнительный порт требует тот же входной сертификат, что и основной.
+	c.MTProto.ExtraListen = []string{"0.0.0.0:1945"}
+	wantErr(t, ValidateServer(c), "mtproto.extra_listen", "tls.mode")
+	c.MTProto.ExtraListen = nil
 	c.MTProto.Listen = ""
 	wantErr(t, ValidateServer(c), "mtproto.listen")
 }
@@ -291,6 +306,7 @@ func TestMTProtoNeedsRestart(t *testing.T) {
 	mut := map[string]func(*MTProtoConfig){
 		"enabled":         func(m *MTProtoConfig) { m.Enabled = !m.Enabled },
 		"listen":          func(m *MTProtoConfig) { m.Listen = "0.0.0.0:8443" },
+		"extra_listen":    func(m *MTProtoConfig) { m.ExtraListen = []string{"0.0.0.0:1945"} },
 		"fronting_domain": func(m *MTProtoConfig) { m.FrontingDomain = "other.example.com" },
 	}
 	for name, f := range mut {

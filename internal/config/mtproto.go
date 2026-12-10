@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,10 @@ type MTProtoConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// Listen — "shared" (общий листенер listen.proxy) или host:port (выделенный).
 	Listen string `yaml:"listen"`
+	// ExtraListen — дополнительные адреса MTProto (host:port) помимо Listen:
+	// тот же входной сертификат и те же секреты. На каждом — свой mux, fallthrough
+	// уходит на сайт-прикрытие (site_dir) или 404. Пусто — только Listen.
+	ExtraListen []string `yaml:"extra_listen"`
 	// PublicHost — хост в ссылке; пусто — хост server.public_base_url.
 	PublicHost string `yaml:"public_host"`
 	// PublicPort — порт в ссылке; 0 — порт листенера.
@@ -194,9 +199,11 @@ const maxWebProxyRate = 1 << 30
 func (m MTProtoConfig) Shared() bool { return m.Listen == MTProtoListenShared }
 
 // NeedsRestart сообщает, требует ли смена m -> next перезапуска сервера: enabled,
-// listen, fronting_domain и site_dir применяются только при старте; остальное — по SIGHUP.
+// listen, extra_listen, fronting_domain и site_dir применяются только при старте;
+// остальное — по SIGHUP.
 func (m MTProtoConfig) NeedsRestart(next MTProtoConfig) bool {
 	return m.Enabled != next.Enabled || m.Listen != next.Listen ||
+		!slices.Equal(m.ExtraListen, next.ExtraListen) ||
 		m.FrontingDomain != next.FrontingDomain || m.SiteDir != next.SiteDir ||
 		m.WebProxy != next.WebProxy
 }
@@ -306,6 +313,7 @@ func (v *validator) mtproto(c *ServerConfig) {
 			v.add("mtproto.web_proxy.enabled", "requires mtproto.enabled: релею нужен локальный mux")
 		}
 	}
+	v.extraMTProtoListen(c)
 	if !m.Enabled {
 		return
 	}
@@ -314,6 +322,9 @@ func (v *validator) mtproto(c *ServerConfig) {
 	}
 	if c.PKI.KEKFile == "" {
 		v.add("pki.kek_file", "required when mtproto.enabled (MTProto secrets are encrypted with the KEK)")
+	}
+	if len(m.ExtraListen) > 0 && c.TLS.Mode == TLSModeOff {
+		v.add("mtproto.extra_listen", "requires tls.mode files|acme (same ingress certificate); got tls.mode=off")
 	}
 	switch {
 	case m.Shared():
@@ -324,6 +335,48 @@ func (v *validator) mtproto(c *ServerConfig) {
 		v.add("mtproto.listen", "required: %q or host:port", MTProtoListenShared)
 	default:
 		v.dedicatedListen(c)
+	}
+}
+
+// extraMTProtoListen проверяет дополнительные адреса MTProto: синтаксис,
+// конфликты с основными листенерами, основным mtproto.listen и между собой.
+func (v *validator) extraMTProtoListen(c *ServerConfig) {
+	m := c.MTProto
+	base := []struct{ name, addr string }{
+		{"listen.proxy", c.Listen.Proxy}, {"listen.admin", c.Listen.Admin},
+		{"listen.metrics", c.Listen.Metrics}, {"listen.agent_gateway", c.Listen.AgentGateway},
+	}
+	type extraAddr struct {
+		addr string
+		idx  int
+	}
+	seen := make([]extraAddr, 0, len(m.ExtraListen))
+	for i, addr := range m.ExtraListen {
+		path := fmt.Sprintf("mtproto.extra_listen[%d]", i)
+		n := len(v.errs)
+		v.addr(path, addr)
+		if len(v.errs) != n {
+			continue
+		}
+		conflict := ""
+		for _, o := range base {
+			if listenConflict(addr, o.addr) {
+				conflict = o.name + " (" + o.addr + ")"
+				break
+			}
+		}
+		if conflict == "" && !m.Shared() && m.Listen != "" && listenConflict(addr, m.Listen) {
+			conflict = "mtproto.listen (" + m.Listen + ")"
+		}
+		for _, prev := range seen {
+			if conflict == "" && listenConflict(addr, prev.addr) {
+				conflict = fmt.Sprintf("mtproto.extra_listen[%d] (%s)", prev.idx, prev.addr)
+			}
+		}
+		if conflict != "" {
+			v.add(path, "%q conflicts with %s", addr, conflict)
+		}
+		seen = append(seen, extraAddr{addr: addr, idx: i})
 	}
 }
 

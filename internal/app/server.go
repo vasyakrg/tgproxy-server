@@ -59,6 +59,9 @@ type ServerOptions struct {
 	// MTProtoListener — готовый листенер dedicated MTProto вместо cfg.MTProto.Listen (тесты);
 	// используется только при mtproto.enabled и listen != shared.
 	MTProtoListener net.Listener
+	// MTProtoExtraListeners — готовые листенеры дополнительных портов
+	// (cfg.MTProto.ExtraListen) вместо открытых в RunServer; только тесты.
+	MTProtoExtraListeners []net.Listener
 	// SamplerTicks подменяет 10-секундный тикер сэмплера истории (тесты).
 	SamplerTicks <-chan time.Time
 	// NotifyPoll — период опроса outbox (тесты); 0 — по умолчанию.
@@ -364,6 +367,9 @@ func (s *Server) Serve(ctx context.Context, proxyLn, adminLn net.Listener) error
 		if proxyLn, mtrt, err = s.startMTProto(s.cur.Load().cfg, proxyLn); err != nil { //nolint:contextcheck // mux/Manager живут до завершения Serve, не запроса
 			_ = proxyLn.Close()
 			_ = adminLn.Close()
+			for _, ln := range s.opts.MTProtoExtraListeners {
+				_ = ln.Close()
+			}
 			return err
 		}
 	}
@@ -376,10 +382,12 @@ func (s *Server) Serve(ctx context.Context, proxyLn, adminLn net.Listener) error
 		srvs = append(srvs, newHTTPServer(s.obs.metricsHandler, s.ingTLS, s.logger))
 		lns = append(lns, ml)
 	}
-	metricsOn := len(lns) > 2
-	if mtrt != nil && mtrt.extra != nil {
-		srvs = append(srvs, mtrt.extra)
-		lns = append(lns, mtrt.mux)
+	metricsOn := s.opts.MetricsListener != nil && s.obs.metricsHandler != nil
+	extraOn := false
+	if mtrt != nil {
+		srvs = append(srvs, mtrt.extras...)
+		lns = append(lns, mtrt.extraLn...)
+		extraOn = len(mtrt.extraLn) > 0
 	}
 	errc := make(chan error, len(srvs)+1)
 	for i, srv := range srvs {
@@ -430,7 +438,7 @@ func (s *Server) Serve(ctx context.Context, proxyLn, adminLn net.Listener) error
 		}
 	}()
 	s.logger.Info("server started", "proxy", proxyLn.Addr().String(), "admin", adminLn.Addr().String(),
-		"metrics", metricsOn, "mtproto", mtrt != nil, "tls", s.ingTLS != nil, "gateway", gw != nil)
+		"metrics", metricsOn, "mtproto", mtrt != nil, "mtproto_extra", extraOn, "tls", s.ingTLS != nil, "gateway", gw != nil)
 
 	var first error
 	select {
@@ -524,6 +532,29 @@ func RunServer(ctx context.Context, cfg *config.ServerConfig, logger *slog.Logge
 			return fmt.Errorf("app: listen mtproto: %w", lerr)
 		}
 		s.opts.MTProtoListener = ln
+	}
+	if cfg.MTProto.Enabled && s.opts.MTProtoExtraListeners == nil {
+		for _, addr := range cfg.MTProto.ExtraListen {
+			ln, lerr := lc.Listen(ctx, "tcp", addr)
+			if lerr != nil {
+				_ = proxyLn.Close()
+				_ = adminLn.Close()
+				if s.opts.MetricsListener != nil {
+					_ = s.opts.MetricsListener.Close()
+				}
+				if s.opts.GatewayListener != nil {
+					_ = s.opts.GatewayListener.Close()
+				}
+				if s.opts.MTProtoListener != nil {
+					_ = s.opts.MTProtoListener.Close()
+				}
+				for _, x := range s.opts.MTProtoExtraListeners {
+					_ = x.Close()
+				}
+				return fmt.Errorf("app: listen mtproto extra %q: %w", addr, lerr)
+			}
+			s.opts.MTProtoExtraListeners = append(s.opts.MTProtoExtraListeners, ln)
+		}
 	}
 	return s.Serve(ctx, proxyLn, adminLn)
 }

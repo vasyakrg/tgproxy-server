@@ -43,7 +43,11 @@ type mtprotoState struct {
 	network   *upstream.Network
 	available atomic.Bool
 	mgr       atomic.Pointer[mtproto.Manager]
-	mux       atomic.Pointer[mux.Listener] // для SetOptions по SIGHUP
+	mux       atomic.Pointer[mux.Listener] // основной mux (fronting WEB-прокси)
+	// muxes — все mux-листенеры (основной и дополнительные порты) для SetOptions по SIGHUP.
+	muxes atomic.Pointer[[]*mux.Listener]
+	// limiter — общий лимит соединений всех портов MTProto (max_conns не умножается на число портов).
+	limiter *mux.Limiter
 
 	metrics  *metrics.Server
 	names    *secretNames
@@ -60,7 +64,11 @@ type mtprotoState struct {
 }
 
 // Route реализует mux.Router: до создания Manager MTProto недоступен (fallthrough).
-func (m *mtprotoState) Route() mux.Route {
+func (m *mtprotoState) Route() mux.Route { return m.routeWithLabel(m.listener) }
+
+// routeWithLabel — Route с меткой листенера для метрики: основной mux получает
+// shared|dedicated, дополнительные порты — dedicated (см. docs/mtproto.md §13).
+func (m *mtprotoState) routeWithLabel(label string) mux.Route {
 	mgr := m.mgr.Load()
 	if mgr == nil {
 		return nil
@@ -69,8 +77,17 @@ func (m *mtprotoState) Route() mux.Route {
 	if r == nil {
 		return nil // typed-nil в интерфейсе не пропускаем
 	}
-	return countedRoute{Route: r, m: m.metrics, listener: m.listener}
+	return countedRoute{Route: r, m: m.metrics, listener: label}
 }
+
+// labeledRouter — mux.Router дополнительного порта: та же разводка и секреты,
+// но своя метка листенера в метрике.
+type labeledRouter struct {
+	m     *mtprotoState
+	label string
+}
+
+func (r labeledRouter) Route() mux.Route { return r.m.routeWithLabel(r.label) }
 
 // countedRoute считает активные клиентские соединения (tgp_mtproto_client_conns).
 type countedRoute struct {
@@ -194,6 +211,7 @@ func (s *Server) wireMTProto(cfg *config.ServerConfig) error {
 	if !cfg.MTProto.Shared() {
 		m.listener = "dedicated"
 	}
+	m.limiter = mux.NewLimiter(cfg.MTProto.MaxConns, cfg.MTProto.MaxConnsPerIP, cfg.MTProto.MaxPendingHandshakes)
 	if cfg.MTProto.WebProxy.Enabled {
 		ep := api.ResolveMTProtoEndpoint(cfg.MTProto, cfg.Server.PublicBaseURL, cfg.Listen.Proxy)
 		web, werr := webproxy.New(webproxy.Options{
@@ -367,7 +385,7 @@ func (s *Server) onMTProtoReject(ip netip.Addr, r mux.Reason) {
 func (s *Server) muxOptions(mc config.MTProtoConfig) mux.Options {
 	return mux.Options{
 		MaxConns: mc.MaxConns, MaxConnsPerIP: mc.MaxConnsPerIP, MaxPendingHandshakes: mc.MaxPendingHandshakes,
-		HandshakeTimeout: mc.HandshakeTimeout, Logger: s.logger,
+		Limiter: s.mt.limiter, HandshakeTimeout: mc.HandshakeTimeout, Logger: s.logger,
 	}
 }
 
@@ -376,8 +394,13 @@ func (s *Server) reloadMTProtoLimits(mc config.MTProtoConfig) {
 	if s.mt == nil {
 		return
 	}
-	if ml := s.mt.mux.Load(); ml != nil {
-		ml.SetOptions(s.muxOptions(mc))
+	opts := s.muxOptions(mc)
+	if ptr := s.mt.muxes.Load(); ptr != nil {
+		for _, ml := range *ptr {
+			ml.SetOptions(opts)
+		}
+	} else if ml := s.mt.mux.Load(); ml != nil {
+		ml.SetOptions(opts)
 	}
 	s.warnFDBudget(mc)
 }
@@ -418,10 +441,11 @@ func (s *Server) runMTProtoAgents(ctx context.Context, wg *sync.WaitGroup) {
 
 // mtRuntime — запущенные в Serve части MTProto.
 type mtRuntime struct {
-	mux   *mux.Listener
-	mgr   *mtproto.Manager
-	web   *webproxy.Handler // WEB-прокси (nil — выключен)
-	extra *http.Server      // dedicated: TLS-сервер заглушки поверх mux; nil для shared
+	muxes   []*mux.Listener // основные и дополнительные mux-листенеры
+	mgr     *mtproto.Manager
+	web     *webproxy.Handler // WEB-прокси (nil — выключен)
+	extras  []*http.Server    // TLS-серверы fallthrough поверх dedicated-листенеров
+	extraLn []net.Listener    // mux-листенеры для extras (индексы совпадают)
 }
 
 // notFoundHandler — заглушка fallthrough на dedicated-листенере: обычный сайт-404.
@@ -517,9 +541,10 @@ func (s *Server) bridgeSecrets(kek *pki.KEK, domain string) func(context.Context
 	}
 }
 
-// startMTProto оборачивает листенер в mux и создаёт Manager. shared: оборачивается
+// startMTProto оборачивает листенеры в mux и создаёт Manager. shared: оборачивается
 // proxyLn (его же и возвращает вызывающему); dedicated: оборачивается
-// s.opts.MTProtoListener, TLS-сервер заглушки возвращается в rt.extra.
+// s.opts.MTProtoListener. Каждый dedicated-листенер (основной и дополнительные
+// порты) получает свой TLS-сервер заглушки в rt.extras.
 func (s *Server) startMTProto(cfg *config.ServerConfig, proxyLn net.Listener) (net.Listener, *mtRuntime, error) {
 	mc := cfg.MTProto
 	inner := proxyLn
@@ -534,12 +559,36 @@ func (s *Server) startMTProto(cfg *config.ServerConfig, proxyLn net.Listener) (n
 		OnReject:      s.onMTProtoReject,
 		OnFallthrough: s.mt.mobs.Fallthrough,
 	}
-	ml, err := mux.New(inner, s.mt, hooks, s.muxOptions(mc))
+	opts := s.muxOptions(mc)
+	ml, err := mux.New(inner, s.mt, hooks, opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("app: mtproto mux: %w", err)
 	}
 	s.mt.mux.Store(ml)
 	s.warnFDBudget(mc)
+	rt := &mtRuntime{muxes: []*mux.Listener{ml}, web: s.mt.web}
+	if !mc.Shared() {
+		rt.extras = append(rt.extras, newHTTPServer(s.mt.site, s.ingTLS, s.logger))
+		rt.extraLn = append(rt.extraLn, ml)
+	}
+	// Дополнительные порты работают как dedicated: те же секреты и сертификат
+	// входа, fallthrough — сайт-прикрытие (site_dir) или 404.
+	for i, ln := range s.opts.MTProtoExtraListeners {
+		if ln == nil {
+			continue
+		}
+		xl, xerr := mux.New(ln, labeledRouter{m: s.mt, label: "dedicated"}, hooks, opts)
+		if xerr != nil {
+			_ = ln.Close()
+			for _, m := range rt.muxes {
+				_ = m.Close()
+			}
+			return nil, nil, fmt.Errorf("app: mtproto extra listener %d: %w", i, xerr)
+		}
+		rt.muxes = append(rt.muxes, xl)
+		rt.extras = append(rt.extras, newHTTPServer(s.mt.site, s.ingTLS, s.logger))
+		rt.extraLn = append(rt.extraLn, xl)
+	}
 	kek := s.mt.kek
 	mgr, err := mtproto.New(mtproto.Options{
 		Secrets: s.st.MTProtoSecrets(),
@@ -552,15 +601,18 @@ func (s *Server) startMTProto(cfg *config.ServerConfig, proxyLn net.Listener) (n
 		Logger:    s.logger, Config: mc,
 	})
 	if err != nil {
-		_ = ml.Close()
+		for _, m := range rt.muxes {
+			_ = m.Close()
+		}
 		return nil, nil, fmt.Errorf("app: mtproto manager: %w", err)
 	}
 	s.mt.mgr.Store(mgr)
-	rt := &mtRuntime{mux: ml, mgr: mgr, web: s.mt.web}
+	rt.mgr = mgr
+	all := append([]*mux.Listener(nil), rt.muxes...)
+	s.mt.muxes.Store(&all)
 	if mc.Shared() {
 		return ml, rt, nil
 	}
-	rt.extra = newHTTPServer(s.mt.site, s.ingTLS, s.logger)
 	return proxyLn, rt, nil
 }
 

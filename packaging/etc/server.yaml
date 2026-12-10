@@ -97,13 +97,15 @@ geoip:
 
 # MTProto-прокси для клиентов Telegram (FakeTLS, beta; docs/mtproto.md). По умолчанию выключен.
 # Включение: раскомментируйте блок, задайте fronting_domain и перезапустите сервер
-# (enabled, listen и fronting_domain применяются только при старте; остальное — по SIGHUP).
+# (enabled, listen, extra_listen и fronting_domain применяются только при старте; остальное — по SIGHUP).
 # Требует pki.kek_file (секреты шифруются KEK) и tls.mode files|acme при listen: shared.
 # На время работы нужны точные часы (NTP/chrony): расхождение больше time_skew ломает рукопожатие.
 # Рекомендуется отдельный IP/порт (listen: host:port) — MTProto на общем :443 с Bot API заметнее для DPI.
 # mtproto:
 #   enabled: false
 #   listen: shared                # shared — листенер listen.proxy | host:port — выделенный
+#   # extra_listen: []            # дополнительные host:port MTProto с тем же сертификатом и секретами,
+#                                 # напр. ["0.0.0.0:1945"]; fallthrough — сайт-прикрытие/404, лимиты общие
 #   # public_host: tg.example.com # хост в ссылке; пусто — хост server.public_base_url
 #   # public_port: 0              # порт в ссылке; 0 — порт листенера
 #   fronting_domain: ""           # обязателен при enabled: домен ВХОДНОГО сертификата (tls.*)

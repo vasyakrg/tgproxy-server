@@ -118,6 +118,7 @@ IP Geolocation by [DB-IP](https://db-ip.com) — база «IP to Country Lite»
 mtproto:
   enabled: true
   listen: shared                       # или "203.0.113.10:443" — отдельный IP (рекомендуется для прода)
+  extra_listen: []                     # дополнительные host:port с тем же сертификатом, напр. ["0.0.0.0:1945"]
   fronting_domain: tgproxy.example.com # домен из сертификата входа
 ```
 

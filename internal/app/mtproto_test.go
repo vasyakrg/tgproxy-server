@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -187,6 +188,44 @@ func TestMTProtoDedicatedServesTLSStub(t *testing.T) {
 	}
 	// основной листенер прокси не обёрнут: обычный TLS
 	if cn, _ := tlsGet(t, proxy); cn != "ing.test" {
+		t.Fatalf("proxy cn = %q", cn)
+	}
+}
+
+// Дополнительный порт MTProto (extra_listen): тот же сертификат входа и тот же
+// fallthrough-сайт, что у dedicated-листенера; основной листенер не задет.
+func TestMTProtoExtraListenServesSameCertificateAndSite(t *testing.T) {
+	cfg := mtprotoServerConfig(t, "ing.test", config.MTProtoListenShared)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>cover</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.MTProto.SiteDir = dir
+	proxyLn, adminLn, extraLn := listen(t), listen(t), listen(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s, err := NewServer(context.Background(), cfg, logger, ServerOptions{
+		ProxyListener:         proxyLn,
+		MTProtoExtraListeners: []net.Listener{extraLn},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx, proxyLn, adminLn); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Error("Serve не завершился")
+		}
+	})
+	body, code := tlsGetBody(t, extraLn.Addr().String(), "/")
+	if code != http.StatusOK || !strings.Contains(body, "cover") {
+		t.Fatalf("extra: code=%d body=%q", code, body)
+	}
+	if cn, _ := tlsGet(t, proxyLn.Addr().String()); cn != "ing.test" {
 		t.Fatalf("proxy cn = %q", cn)
 	}
 }
